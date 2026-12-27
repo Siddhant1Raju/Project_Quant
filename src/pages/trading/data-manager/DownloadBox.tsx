@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { DatePicker } from "@/components/ui/date-picker";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -239,26 +240,26 @@ export function DownloadBox({ defaultSymbol }: DownloadBoxProps) {
           </div>
           <div className="space-y-1">
             <Label htmlFor="dm-start-date">Start (month)</Label>
-            <Input
+            <DatePicker
               id="dm-start-date"
-              type="date"
               value={startDate}
+              max={endDate || undefined}
               disabled={dl.running}
-              onChange={(e) => setStartDate(e.target.value)}
+              onChange={setStartDate}
               data-testid="dm-start-date"
-              className="font-mono"
+              className="w-full"
             />
           </div>
           <div className="space-y-1">
             <Label htmlFor="dm-end-date">End (month)</Label>
-            <Input
+            <DatePicker
               id="dm-end-date"
-              type="date"
               value={endDate}
+              min={startDate || undefined}
               disabled={dl.running}
-              onChange={(e) => setEndDate(e.target.value)}
+              onChange={setEndDate}
               data-testid="dm-end-date"
-              className="font-mono"
+              className="w-full"
             />
           </div>
         </div>

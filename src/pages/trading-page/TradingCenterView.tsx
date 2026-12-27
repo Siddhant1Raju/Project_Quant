@@ -76,9 +76,6 @@ export function TradingCenterView({
         <BacktesterView
           timeframe={timeframe}
           onOverlayChange={onBacktestOverlayChange}
-          onOpenDataManager={
-            onSelectWorkspaceMode ? () => onSelectWorkspaceMode("data") : undefined
-          }
         />
       ) : workspaceMode === "data" ? (
         <DataManagerView

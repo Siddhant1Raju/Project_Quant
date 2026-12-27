@@ -24,6 +24,7 @@ Never scan the repo: no `find`, no whole-tree `grep`, no listing parent folders.
 - Every file in `src/` stays **under 300 lines**. Split into focused modules and leave a facade barrel at the old path. Keep Python modules in `backend/src/` small and single-purpose as well.
 - TypeScript stays strict (`npm run typecheck`); Python stays strict (`ruff`, `mypy`). No **new** `any`, `@ts-ignore`, `# type: ignore`, or lint-disable without a one-line reason on the same line.
 - Public exports, localStorage keys, query keys, event-bus payloads, and schemas stay stable unless the task asks to change them.
+- Refactors are behaviour-neutral: zero behaviour change, zero new features, zero breaking of public APIs or storage schemas.
 - No new dependency, package, or service without an explicit ask.
 - Presentation stays in components; math, state, and parsing stay in hooks/services/lib.
 
@@ -73,12 +74,31 @@ UI-touching changes also run `npm run test:e2e` (and `npm run test:e2e:api` once
 - Test or gate change → update `docs/testing/TESTING.md`.
 - If a rule here changes, update this file first; pointers follow it.
 
+**Cross-reference map — a change is not done until every doc that *describes the old behaviour* is fixed (MANDATORY, in the same commit):**
+
+| If you changed… | You must also check/update… |
+| --- | --- |
+| Chart canvas, framing, scaling, `chartPrefs`, price-scale lock, crosshair | `docs/CHART_ENGINE.md`, `docs/GOTCHAS_AND_LESSONS.md`, `AGENTS.md` §4 if an invariant moved, `docs/testing/FEATURE_MAP.md` |
+| Drawing tools, chart plugins, footprint, heatmap | `docs/DRAWINGS_AND_PLUGINS.md`, `docs/testing/FEATURE_MAP.md` |
+| Indicator math, params, defaults, Pine parser/apply, bottom indicator panel | `docs/INDICATORS.md`, `docs/testing/FEATURE_MAP.md` |
+| Orders, fill engine, positions, PnL, risk guard, brokers, backtester, trade dialogs | `docs/TRADING_ENGINE.md`, `docs/testing/FEATURE_MAP.md` |
+| Market data, feeds/WebSocket, repository, Binance klines, Parquet lake, CSV / Download Data, API client, query keys | `docs/DATA_LAYER.md`, `docs/testing/FEATURE_MAP.md` |
+| UI layout, panels/docks, toolbar, sidebar, mobile drawer, theme tokens, CSS classes | `docs/UI_AND_STYLING.md`, `docs/DESIGN_SYSTEM.md` |
+| Design tokens, Tailwind config, `src/components/ui/` primitives, `components.json`, `scripts/forbidden-classes.mjs` | `docs/DESIGN_SYSTEM.md` (§2 inventory), `docs/UI_AND_STYLING.md`, `docs/testing/TESTING.md` |
+| Watchlist, symbol search/picker, persistence keys | `docs/WATCHLIST_AND_SEARCH.md`, `docs/testing/FEATURE_MAP.md` |
+| Any file created, renamed, or moved; new subsystem, route, or module | `docs/ARCHITECTURE.md` §1 routing index + subsystem table, `docs/testing/FEATURE_MAP.md`, `docs/CONVENTIONS.md` if code-location rules moved |
+| Build/test scripts, `package.json` scripts, `scripts/*.mjs`, pytest/ruff/mypy config | `docs/testing/TESTING.md`, `docs/CONVENTIONS.md` §4 |
+| Shared store schema, localStorage key, query key, event-bus payload, API schema | `docs/DATA_LAYER.md`, `docs/ARCHITECTURE.md`, `docs/testing/FEATURE_MAP.md` |
+| Dependency added, removed, or upgraded | `docs/CONVENTIONS.md` §1, `docs/DESIGN_SYSTEM.md` if it is a UI/Radix dep |
+
+- **Grep gate before finishing (MANDATORY):** before you claim a change is complete, `grep -rn` `docs/` (plus `AGENTS.md` and `README.md`) for the old behaviour / old number / old label / old path / old filename you just changed, and fix every hit that is now wrong. This grep is scoped to docs and is not the forbidden whole-tree scan. Last-commit-only reasoning is not enough: docs that merely *reference* the feature go stale too.
+
 ## 8. Definition of done
 
 1. The commands in §5 ran and their exit lines are in your summary.
 2. `scope_check.mjs` was run; its verdict is stated.
 3. The scoped tests for the touched subsystem passed.
-4. Docs and feature map are in sync.
+4. Docs and feature map are in sync, and the §7 grep gate ran on `docs/` with every stale hit fixed.
 5. Your summary says what changed, what was verified, and what is left.
 
 Project Quant is a single-app terminal. There is no version-bump protocol and no CI pipeline — do not invent one.

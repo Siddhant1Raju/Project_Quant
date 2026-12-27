@@ -98,6 +98,10 @@ import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip
 ### `EmptyState` — `@/components/ui/empty-state`
 - `EmptyState` renders the standard centered muted empty/loading message with optional `icon` and `message`.
 
+### `DatePicker` — `@/components/ui/date-picker`
+- Theme-aware UTC calendar popover date picker (zero extra deps) built on `Popover` + `Button`.
+- Controlled ISO `"YYYY-MM-DD"` string (`value`, `onChange`), supports `min`/`max` bounds, month & year drill-down grids, and a `Today` (UTC) shortcut. Use instead of native `<input type="date">`.
+
 ### Known gaps (no primitive yet)
 All planned primitives are in place. If something is genuinely missing and used **in two or more places**, create it in `src/components/ui/` (see §5). For a single-use one-off, keep it local to the feature folder.
 

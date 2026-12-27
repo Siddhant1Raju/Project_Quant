@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Play, Square } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { DatePicker } from "@/components/ui/date-picker";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useTradingStore } from "../../../services/store.tsx";
@@ -124,20 +125,20 @@ export function PortfolioFrontierPanel() {
         </div>
         <div className="space-y-1">
           <label className="text-2xs uppercase text-muted-foreground block">Start UTC</label>
-          <Input
-            type="date"
+          <DatePicker
             value={startDate}
-            onChange={(e) => setStartDate(e.target.value)}
-            className="font-mono"
+            max={endDate || undefined}
+            onChange={setStartDate}
+            aria-label="Frontier start UTC"
           />
         </div>
         <div className="space-y-1">
           <label className="text-2xs uppercase text-muted-foreground block">End UTC</label>
-          <Input
-            type="date"
+          <DatePicker
             value={endDate}
-            onChange={(e) => setEndDate(e.target.value)}
-            className="font-mono"
+            min={startDate || undefined}
+            onChange={setEndDate}
+            aria-label="Frontier end UTC"
           />
         </div>
         <div className="space-y-1">

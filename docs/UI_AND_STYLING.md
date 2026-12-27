@@ -88,8 +88,8 @@ src/
 │           ├── previewChartSetup.ts  # Chart/series factory, non-timeScale option sync, viewport anchor capture/frame & edge-only last-price line
 │           └── previewFormatters.ts  # Candle merge (prependedCount), FX/crypto price precision, volume & UTC formatters (YYYY Mon D, DD-MM-YYYY)
 │       └── backtester/               # Strategy Backtester, Monte Carlo, Frontier, Risk & Multi-Asset UI (<300 lines each)
-│           ├── BacktesterView.tsx    # Full-screen backtest workspace: symbol picker & Download Data jump button
-│           ├── BacktesterPanel.tsx   # Main Backtester, Frontier, Futures & Multi-Asset coordinator
+│           ├── BacktesterView.tsx    # Full-screen backtest workspace header (with Python Scripts button) & panel host
+│           ├── BacktesterPanel.tsx   # Two-column layout: left vertical section sidebar + right content pane (local-data instrument picker in Strategy & Monte Carlo)
 │           ├── CoverageBar.tsx       # Local-data coverage banner (ready vs missing months for the selected window)
 │           ├── DownloadProgress.tsx  # Per-month download status chips for an active job (shared with data-manager)
 │           ├── StrategyRunForm.tsx   # Compact backtest launch controls card
@@ -117,6 +117,7 @@ src/
 │   │   ├── toolbar.tsx               # Toolbar, ToolbarGroup, ToolbarSeparator
 │   │   ├── panel-header.tsx          # PanelHeader (title + actions row)
 │   │   ├── empty-state.tsx           # EmptyState (centered muted message)
+│   │   ├── date-picker.tsx           # DatePicker (theme-aware UTC calendar popover, zero extra deps)
 │   │   ├── sonner.tsx                # Sonner Toaster wrapper (mounted in main.tsx)
 │   │   └── label.tsx                 # Accessible form label
 │   ├── color-picker/                 # TradingView-style color picker system
@@ -199,7 +200,7 @@ See [`docs/DESIGN_SYSTEM.md`](./DESIGN_SYSTEM.md) for the canonical primitive in
 
 ## 3. Color System, Theme Tokens & CSS (`src/styles/`)
 
-`src/styles/global.css` imports `theme.css` and `components.css` alongside Tailwind layers. `components.css` provides custom scrollbars, `.safe-area-bottom`, `.no-scrollbar`, mobile body/table density at `max-width: 768px`, and touch-target rules (`44px` tap targets + `16px` inputs to stop iOS zoom) scoped to `@media (pointer: coarse)` so narrow desktop windows keep compact 28px controls.
+`src/styles/global.css` imports `theme.css` and `components.css` alongside Tailwind layers, and hides native `input[type="number"]` up/down spinner buttons globally so users type directly without white browser controls. `components.css` provides custom scrollbars, `.safe-area-bottom`, `.no-scrollbar`, mobile body/table density at `max-width: 768px`, and touch-target rules (`44px` tap targets + `16px` inputs to stop iOS zoom) scoped to `@media (pointer: coarse)` so narrow desktop windows keep compact 28px controls.
 
 Project Quant implements HSL CSS custom properties in `src/styles/theme.css`:
 

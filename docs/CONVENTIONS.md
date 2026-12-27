@@ -66,6 +66,8 @@ All visual JSX elements, styling classes, and user-facing dialogs belong in:
 ### Documentation Synchronization (Strict Invariant)
 - **Feature Docs**: Whenever you make changes in code (logic, types, UI, parameters, or new features), ALWAYS update the corresponding feature doc in `docs/` (e.g. `docs/CHART_ENGINE.md`, `docs/TRADING_ENGINE.md`, etc.) to keep documentation strictly in sync with the codebase.
 - **Architecture Doc**: If any file structure changes or a subsystem is decomposed, update `docs/ARCHITECTURE.md`.
+- **Cross-reference map**: `AGENTS.md` §7 maps each kind of change to every doc that may describe it; check all listed docs, not just the owning feature doc, in the same commit.
+- **Grep gate**: before finishing, `grep -rn docs/` (plus `AGENTS.md` and `README.md`) for the old label, number, path, or filename you changed and fix every stale hit. Docs that merely *reference* the feature go stale too.
 
 ---
 

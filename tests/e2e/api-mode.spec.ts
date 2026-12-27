@@ -57,11 +57,6 @@ test("full-stack Spot market order, partial close, reload persistence & Backtest
   await page.getByRole("button", { name: "Backtester" }).click();
   await expect(page.getByTestId("backtester-view")).toBeVisible();
   await expect(page.getByTestId("backtester-panel")).toBeVisible();
-  // download dialog opens and closes from the backtest view header
-  await page.getByTestId("open-download-data").click();
-  await expect(page.getByTestId("download-data-dialog")).toBeVisible();
-  await page.getByRole("button", { name: "Close download dialog" }).click();
-  await expect(page.getByTestId("download-data-dialog")).toBeHidden();
   await page.getByRole("button", { name: /Run Backtest/ }).click();
   await expect(page.getByText(/status: succeeded/i)).toBeVisible({ timeout: 25_000 });
   await expect(page.getByText("Sharpe (√365)")).toBeVisible();

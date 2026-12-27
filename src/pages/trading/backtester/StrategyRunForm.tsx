@@ -1,6 +1,7 @@
 import { Eye, EyeOff, Play, Square } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { DatePicker } from "@/components/ui/date-picker";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -93,21 +94,21 @@ export function StrategyRunForm({
 
       <div className="space-y-1">
         <Label>Start UTC</Label>
-        <Input
-          type="date"
+        <DatePicker
           value={startDate}
-          onChange={(e) => setStartDate(e.target.value)}
-          className="font-mono"
+          max={endDate || undefined}
+          onChange={setStartDate}
+          aria-label="Start UTC"
         />
       </div>
 
       <div className="space-y-1">
         <Label>End UTC</Label>
-        <Input
-          type="date"
+        <DatePicker
           value={endDate}
-          onChange={(e) => setEndDate(e.target.value)}
-          className="font-mono"
+          min={startDate || undefined}
+          onChange={setEndDate}
+          aria-label="End UTC"
         />
       </div>
 

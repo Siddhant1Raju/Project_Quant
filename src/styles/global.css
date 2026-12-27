@@ -49,6 +49,15 @@
   textarea:focus {
     @apply border-accent/60 ring-1 ring-accent/30;
   }
+  input[type="number"]::-webkit-inner-spin-button,
+  input[type="number"]::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+  input[type="number"] {
+    -moz-appearance: textfield;
+    appearance: textfield;
+  }
 
   table {
     @apply w-full border-collapse;

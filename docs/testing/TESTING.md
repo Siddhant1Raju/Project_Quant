@@ -143,5 +143,5 @@ A change is done only when all are true:
 3. `node scripts/scope_check.mjs` was run and its verdict is stated.
 4. The scoped tests for the touched subsystem passed.
 5. Layer B review completed **if** scope was shared/cross-subsystem.
-6. The matching feature doc and `docs/testing/FEATURE_MAP.md` are updated.
+6. The matching feature doc and `docs/testing/FEATURE_MAP.md` are updated, the `AGENTS.md` §7 cross-reference map was checked, and the grep gate on `docs/` found no stale hits.
 7. The summary names: what changed, what was verified, what is left.
