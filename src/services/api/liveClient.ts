@@ -39,6 +39,22 @@ export interface FuturesStatusDto {
   detail?: string;
 }
 
+export interface LiveStrategyRunDto {
+  id: string;
+  account_id: string;
+  script_id: string;
+  strategy_class: string;
+  venue: string;
+  venue_symbol: string;
+  params: Record<string, unknown>;
+  status: "starting" | "running" | "stopping" | "stopped" | "failed";
+  node_instance_id: string | null;
+  error_message: string | null;
+  started_at: string | null;
+  stopped_at: string | null;
+  created_at: string;
+}
+
 export const liveApi = {
   getRiskConfig: (accountId?: string) =>
     request<RiskGuardConfigDto>(
@@ -97,4 +113,23 @@ export const liveApi = {
       "/futures/ingest",
       { method: "POST", body: JSON.stringify({ symbol, interval }) },
     ),
+
+  listLiveStrategies: () => request<LiveStrategyRunDto[]>("/live/strategy"),
+
+  startLiveStrategy: (body: {
+    account_id?: string;
+    script_id: string;
+    venue: "binance_spot" | "binance_futures";
+    venue_symbol: string;
+    params?: Record<string, unknown>;
+  }) =>
+    request<LiveStrategyRunDto>("/live/strategy", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+
+  stopLiveStrategy: (runId: string) =>
+    request<{ id: string; status: string }>(`/live/strategy/${encodeURIComponent(runId)}/stop`, {
+      method: "POST",
+    }),
 };

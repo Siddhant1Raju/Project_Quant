@@ -1,0 +1,146 @@
+"""Subprocess lifecycle supervisor for NautilusTrader live strategy nodes."""
+
+from __future__ import annotations
+
+import os
+import signal
+import subprocess
+import sys
+import uuid
+from datetime import UTC, datetime
+from pathlib import Path
+
+from sqlalchemy.orm import Session, sessionmaker
+
+from quant_engine.db.models import LiveStrategyRunRow
+from quant_engine.db.session import session_scope
+
+DEFAULT_RUN_DIR = Path.home() / ".config" / "project_quant" / "live_runs"
+
+
+def _stop_flag_path(run_dir: Path, run_id: str) -> Path:
+    return run_dir / f"{run_id}.stop"
+
+
+def _pid_path(run_dir: Path, run_id: str) -> Path:
+    return run_dir / f"{run_id}.pid"
+
+
+def is_pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+class LiveNodeSupervisor:
+    """Spawns, monitors, stops, and recovers single-strategy live_node subprocesses."""
+
+    def __init__(
+        self,
+        session_factory: sessionmaker[Session],
+        *,
+        run_dir: Path | None = None,
+        spawn_cmd: list[str] | None = None,
+    ) -> None:
+        self._session_factory = session_factory
+        self._run_dir = run_dir or DEFAULT_RUN_DIR
+        self._run_dir.mkdir(parents=True, exist_ok=True)
+        self._spawn_cmd = spawn_cmd
+        self._procs: dict[str, subprocess.Popen[bytes]] = {}
+
+    def start(self, run_id: str) -> int:
+        """Spawn a detached live_node subprocess for an existing LiveStrategyRunRow."""
+        flag = _stop_flag_path(self._run_dir, run_id)
+        if flag.exists():
+            flag.unlink()
+        cmd = (
+            list(self._spawn_cmd)
+            if self._spawn_cmd is not None
+            else [
+                sys.executable,
+                "-m",
+                "nt_engine.live_node",
+                "--run-id",
+                run_id,
+                "--stop-file",
+                str(flag),
+            ]
+        )
+        env = dict(os.environ)
+        node_id = f"node-{uuid.uuid4().hex[:12]}"
+        proc = subprocess.Popen(cmd, env=env, start_new_session=True)
+        self._procs[run_id] = proc
+        _pid_path(self._run_dir, run_id).write_text(str(proc.pid), encoding="utf-8")
+        with session_scope(self._session_factory) as session:
+            row = session.get(LiveStrategyRunRow, run_id)
+            if row is not None:
+                row.status = "starting"
+                row.node_instance_id = node_id
+                row.started_at = datetime.now(tz=UTC)
+                row.error_message = None
+        return proc.pid
+
+    def request_stop(self, run_id: str) -> bool:
+        """Write stop flag and transition row to stopping."""
+        _stop_flag_path(self._run_dir, run_id).write_text("stop", encoding="utf-8")
+        with session_scope(self._session_factory) as session:
+            row = session.get(LiveStrategyRunRow, run_id)
+            if row is None:
+                return False
+            row.status = "stopping"
+            return True
+
+    def kill(self, run_id: str) -> None:
+        """Force-terminate a live_node process by handle or PID file."""
+        proc = self._procs.pop(run_id, None)
+        if proc is not None and proc.poll() is None:
+            proc.send_signal(signal.SIGKILL)
+            proc.wait(timeout=3.0)
+            return
+        pid_file = _pid_path(self._run_dir, run_id)
+        if pid_file.exists():
+            try:
+                pid = int(pid_file.read_text(encoding="utf-8").strip())
+                if is_pid_alive(pid):
+                    os.kill(pid, signal.SIGKILL)
+            except (ValueError, OSError):
+                pass
+
+    def poll_health(self, run_id: str) -> str | None:
+        """Reconcile subprocess liveness into LiveStrategyRunRow.status."""
+        proc = self._procs.get(run_id)
+        dead = False
+        rc: int | None = None
+        if proc is not None:
+            rc = proc.poll()
+            if rc is not None:
+                dead = True
+                self._procs.pop(run_id, None)
+        else:
+            pid_file = _pid_path(self._run_dir, run_id)
+            if pid_file.exists():
+                try:
+                    pid = int(pid_file.read_text(encoding="utf-8").strip())
+                except ValueError:
+                    pid = -1
+                if not is_pid_alive(pid):
+                    dead = True
+        if not dead:
+            return None
+
+        with session_scope(self._session_factory) as session:
+            row = session.get(LiveStrategyRunRow, run_id)
+            if row is None:
+                return None
+            if row.status in ("starting", "running"):
+                row.status = "failed"
+                row.error_message = f"Live node exited unexpectedly (rc={rc})"
+                row.stopped_at = datetime.now(tz=UTC)
+            elif row.status == "stopping":
+                row.status = "stopped"
+                row.stopped_at = datetime.now(tz=UTC)
+            return row.status

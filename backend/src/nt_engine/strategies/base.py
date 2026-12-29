@@ -34,7 +34,9 @@ class QuantBaseStrategy(Strategy):  # type: ignore[misc]
         min_notional: Decimal,
         taker_fee_rate: Decimal,
         leverage: Decimal = Decimal("1"),
+        params: dict[str, Any] | None = None,
     ) -> None:
+        _ = params
         super().__init__(config)
         self._venue = venue
         self._instrument_id = instrument_id

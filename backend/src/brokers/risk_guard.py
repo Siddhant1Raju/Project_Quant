@@ -134,7 +134,7 @@ def validate_pre_trade_risk(
     if cfg.kill_switch_active:
         raise RiskViolationError("Kill-switch is active; live order execution is halted")
 
-    if script_id is not None and not cfg.allow_custom_scripts_live:
+    if script_id is not None:
         assert_live_script_allowed(session, script_id)
 
     daily_dd_pct = compute_daily_drawdown_pct(session, account_id)

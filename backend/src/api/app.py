@@ -21,6 +21,7 @@ from api.routes_data import router as data_router
 from api.routes_data_upload import router as data_upload_router
 from api.routes_futures import router as futures_router
 from api.routes_live import router as live_router
+from api.routes_live_strategy import router as live_strategy_router
 from api.routes_market import router as market_router
 from api.routes_mcp import router as mcp_router
 from api.routes_mt5 import router as mt5_router
@@ -31,6 +32,8 @@ from api.routes_research import router as research_router
 from api.routes_scripts import router as scripts_router
 from brokers.paper import PaperBroker
 from brokers.paper_brackets import evaluate_tick_brackets
+from nt_engine.live_supervisor import LiveNodeSupervisor
+from nt_engine.ws_bridge import get_or_create_relay_token
 from quant_engine.db import (
     create_db_engine,
     create_session_factory,
@@ -126,6 +129,8 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     app_instance.state.session_factory = session_factory
     app_instance.state.ws_hub = ws_hub
     app_instance.state.download_jobs = DownloadJobRegistry()
+    app_instance.state.live_supervisor = LiveNodeSupervisor(session_factory)
+    app_instance.state.ws_relay_token = get_or_create_relay_token()
 
     app_instance.add_middleware(
         CORSMiddleware,
@@ -144,6 +149,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
     app_instance.include_router(persistence_router)
     app_instance.include_router(paper_router)
     app_instance.include_router(live_router)
+    app_instance.include_router(live_strategy_router)
     app_instance.include_router(futures_router)
     app_instance.include_router(multi_asset_router)
     app_instance.include_router(mt5_router)

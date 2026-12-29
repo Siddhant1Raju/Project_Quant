@@ -8,6 +8,7 @@ import {
   type BrokerCredentialDto,
   type FuturesStatusDto,
   type LiveOrderDto,
+  type LiveStrategyRunDto,
   type RiskGuardConfigDto,
 } from "../../../services/api/liveClient.ts";
 import { toast } from "../../../services/toast.ts";
@@ -24,16 +25,18 @@ export function LiveRiskOpsTab({ selectedSymbol }: LiveRiskOpsTabProps) {
   const [whitelist, setWhitelist] = useState("");
   const [creds, setCreds] = useState<BrokerCredentialDto[]>([]);
   const [orders, setOrders] = useState<LiveOrderDto[]>([]);
+  const [runs, setRuns] = useState<LiveStrategyRunDto[]>([]);
   const [futuresStatus, setFuturesStatus] = useState<FuturesStatusDto | null>(null);
   const [busy, setBusy] = useState(false);
 
   const loadAll = async () => {
     try {
-      const [r, c, o, f] = await Promise.all([
+      const [r, c, o, f, s] = await Promise.all([
         liveApi.getRiskConfig(),
         liveApi.listCredentials(),
         liveApi.listLiveOrders(),
         liveApi.getFuturesStatus(selectedSymbol),
+        liveApi.listLiveStrategies().catch(() => [] as LiveStrategyRunDto[]),
       ]);
       setRisk(r);
       setMaxOrder(String(r.max_order_notional));
@@ -43,6 +46,7 @@ export function LiveRiskOpsTab({ selectedSymbol }: LiveRiskOpsTabProps) {
       setCreds(c);
       setOrders(o);
       setFuturesStatus(f);
+      setRuns(s);
     } catch {
       /* backend offline */
     }
@@ -214,6 +218,62 @@ export function LiveRiskOpsTab({ selectedSymbol }: LiveRiskOpsTabProps) {
           </Button>
         )}
       </div>
+
+      <Card className="p-2.5 flex flex-wrap items-center justify-between gap-2 bg-card border-border">
+        <div className="space-y-0.5">
+          <div className="text-2xs uppercase text-muted-foreground">
+            Nautilus Live Node (DEMO / Built-in Only)
+          </div>
+          <div className="font-mono text-xs">
+            {runs[0]
+              ? `${runs[0].script_id} • ${runs[0].venue_symbol} • ${runs[0].status}${runs[0].error_message ? ` (${runs[0].error_message})` : ""}`
+              : "No active live strategy run"}
+          </div>
+        </div>
+        <div className="flex items-center gap-1.5">
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy || !creds[0]}
+            onClick={() =>
+              void liveApi
+                .startLiveStrategy({
+                  script_id: "sma_crossover",
+                  venue: "binance_futures",
+                  venue_symbol: selectedSymbol.toUpperCase().endsWith("USDT")
+                    ? selectedSymbol.toUpperCase()
+                    : `${selectedSymbol.toUpperCase()}T`,
+                  params: { environment: "DEMO", interval: "1h" },
+                })
+                .then(() => loadAll())
+                .catch((e: unknown) =>
+                  toast.error("Start Failed", e instanceof Error ? e.message : "Error"),
+                )
+            }
+            className="h-6 px-2 text-xs"
+          >
+            Start DEMO Node
+          </Button>
+          {runs[0] && (runs[0].status === "starting" || runs[0].status === "running") && (
+            <Button
+              size="sm"
+              variant="destructive"
+              disabled={busy}
+              onClick={() =>
+                void liveApi
+                  .stopLiveStrategy(runs[0]!.id)
+                  .then(() => loadAll())
+                  .catch((e: unknown) =>
+                    toast.error("Stop Failed", e instanceof Error ? e.message : "Error"),
+                  )
+              }
+              className="h-6 px-2 text-xs"
+            >
+              Stop Node
+            </Button>
+          )}
+        </div>
+      </Card>
     </div>
   );
 }
