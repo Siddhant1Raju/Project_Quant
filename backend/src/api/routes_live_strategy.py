@@ -11,10 +11,10 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from brokers.paper_state import DEFAULT_PAPER_ACCOUNT_ID
 from brokers.risk_guard import RiskViolationError, assert_live_script_allowed
 from nt_engine.live_supervisor import LiveNodeSupervisor
 from nt_engine.persistence import (
+    DEFAULT_LIVE_ACCOUNT_ID,
     account_to_dict,
     fill_to_dict,
     order_to_dict,
@@ -30,6 +30,8 @@ from quant_engine.db.models import (
     OrderRow,
     PositionRow,
 )
+
+ALLOWED_RELAY_CHANNELS: frozenset[str] = frozenset({"orders", "positions", "account"})
 
 router = APIRouter(prefix="/api/live", tags=["live-strategy"])
 
@@ -113,7 +115,7 @@ def start_live_strategy(body: StartLiveStrategyRequest, request: Request) -> dic
     if venue not in ("binance_spot", "binance_futures"):
         raise HTTPException(status_code=400, detail=f"Unsupported live venue '{body.venue}'")
     venue_symbol = body.venue_symbol.strip().upper()
-    account_id = body.account_id or DEFAULT_PAPER_ACCOUNT_ID
+    account_id = body.account_id or DEFAULT_LIVE_ACCOUNT_ID
 
     factory = _session_factory(request)
     with factory() as session:
@@ -182,9 +184,20 @@ def stop_live_strategy(run_id: str, request: Request) -> dict[str, Any]:
 
 @router.get("/account")
 def get_live_account(request: Request, account_id: str | None = None) -> dict[str, Any]:
-    aid = account_id or DEFAULT_PAPER_ACCOUNT_ID
+    aid = account_id or DEFAULT_LIVE_ACCOUNT_ID
     with _session_factory(request)() as session:
         acct = session.get(AccountRow, aid)
+        latest_run = session.execute(
+            select(LiveStrategyRunRow)
+            .where(LiveStrategyRunRow.account_id == aid)
+            .order_by(LiveStrategyRunRow.created_at.desc())
+            .limit(1)
+        ).scalar_one_or_none()
+        lev = (
+            Decimal(str((latest_run.params_json or {}).get("leverage", 5)))
+            if latest_run and latest_run.venue == "binance_futures"
+            else Decimal("1")
+        )
         positions = (
             session.execute(select(PositionRow).where(PositionRow.account_id == aid))
             .scalars()
@@ -212,14 +225,14 @@ def get_live_account(request: Request, account_id: str | None = None) -> dict[st
         )
         return {
             "account": account_to_dict(acct) if acct is not None else None,
-            "positions": [position_to_dict(p) for p in positions],
+            "positions": [position_to_dict(p, leverage=lev) for p in positions],
             "orders": [order_to_dict(o) for o in orders],
             "fills": [fill_to_dict(f) for f in fills],
         }
 
 
 @router.post("/ws-relay")
-def relay_live_ws_event(body: dict[str, Any], request: Request) -> dict[str, Any]:
+async def relay_live_ws_event(body: dict[str, Any], request: Request) -> dict[str, Any]:
     """Loopback-only authenticated relay publishing live_node events onto MarketWsHub."""
     client_host = request.client.host if request.client is not None else None
     token_hdr = request.headers.get(RELAY_TOKEN_HEADER)
@@ -227,5 +240,7 @@ def relay_live_ws_event(body: dict[str, Any], request: Request) -> dict[str, Any
     if not is_trusted_relay_request(client_host, token_hdr, expected):
         raise HTTPException(status_code=403, detail="Forbidden: loopback relay auth required")
     channel = str(body.get("channel", "account"))
+    if channel not in ALLOWED_RELAY_CHANNELS:
+        raise HTTPException(status_code=400, detail=f"Invalid relay channel '{channel}'")
     request.app.state.ws_hub.publish_channel_event(channel, body)
     return {"relayed": True, "channel": channel}

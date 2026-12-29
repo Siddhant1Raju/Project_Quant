@@ -10,6 +10,7 @@ import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from quant_engine.db.models import LiveStrategyRunRow
@@ -31,9 +32,18 @@ def is_pid_alive(pid: int) -> bool:
         return False
     try:
         os.kill(pid, 0)
-        return True
     except OSError:
         return False
+    stat_path = Path(f"/proc/{pid}/stat")
+    if stat_path.exists():
+        try:
+            raw = stat_path.read_text(encoding="utf-8")
+            state = raw.rsplit(")", 1)[1].strip().split(" ", 1)[0]
+            if state == "Z":
+                return False
+        except Exception:
+            pass
+    return True
 
 
 class LiveNodeSupervisor:
@@ -85,14 +95,34 @@ class LiveNodeSupervisor:
         return proc.pid
 
     def request_stop(self, run_id: str) -> bool:
-        """Write stop flag and transition row to stopping."""
-        _stop_flag_path(self._run_dir, run_id).write_text("stop", encoding="utf-8")
+        """Write stop flag and transition active row to stopping (no-op on terminal rows)."""
         with session_scope(self._session_factory) as session:
             row = session.get(LiveStrategyRunRow, run_id)
             if row is None:
                 return False
-            row.status = "stopping"
+            if row.status in ("starting", "running"):
+                _stop_flag_path(self._run_dir, run_id).write_text("stop", encoding="utf-8")
+                row.status = "stopping"
             return True
+
+    def request_stop_for_account(self, account_id: str) -> int:
+        """Request stop for all active live nodes belonging to account_id."""
+        with session_scope(self._session_factory) as session:
+            ids = (
+                session.execute(
+                    select(LiveStrategyRunRow.id).where(
+                        LiveStrategyRunRow.account_id == account_id,
+                        LiveStrategyRunRow.status.in_(("starting", "running")),
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        count = 0
+        for rid in ids:
+            if self.request_stop(rid):
+                count += 1
+        return count
 
     def kill(self, run_id: str) -> None:
         """Force-terminate a live_node process by handle or PID file."""

@@ -275,6 +275,8 @@ def emergency_kill_all(body: KillAllRequest, request: Request) -> dict[str, Any]
                     venue = cred.venue
                     api_key, api_secret = decrypt_credentials(cred.encrypted_payload)
             syms = [_norm_futures_symbol(s) for s in body.symbols]
+            if hasattr(request.app.state, "live_supervisor"):
+                request.app.state.live_supervisor.request_stop_for_account(body.account_id)
             return cancel_all_live_orders(
                 session,
                 http,

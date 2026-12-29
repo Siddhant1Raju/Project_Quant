@@ -41,6 +41,8 @@ def validate_live_order(
     signed_position_qty: Decimal,
 ) -> None:
     """Validate one live order using signed net position exposure (bidirectional=True)."""
+    if reference_price <= 0:
+        raise RiskViolationError("Invalid reference price (<= 0) blocked by live RiskGuard")
     current_signed_notional = signed_position_qty * reference_price
     with session_scope(session_factory) as session:
         validate_pre_trade_risk(
@@ -159,8 +161,13 @@ def attach_live_guards(
         orig_on_order_filled(event)
         pos = strategy.cache.position(event.position_id) if event.position_id is not None else None
         _eq, cash = strategy._current_equity_and_cash()
-        side = "BUY" if str(event.order_side) in ("BUY", "1") else "SELL"
-        order_type = str(getattr(event, "order_type", "MARKET"))
+        side_raw = getattr(event, "order_side", "")
+        side_name = getattr(side_raw, "name", str(side_raw)).upper()
+        side = "BUY" if side_name in ("BUY", "1") else "SELL"
+        order_type_raw = getattr(event, "order_type", "MARKET")
+        order_type = getattr(order_type_raw, "name", str(order_type_raw)).upper()
+        captured = strategy.captured_fills[-1] if strategy.captured_fills else None
+        realized_pnl = captured.realized_pnl if captured is not None else Decimal("0")
         with session_scope(session_factory) as session:
             _o, fill, created = persist_order_filled(
                 session,
@@ -173,12 +180,17 @@ def attach_live_guards(
                 fill_price=event.last_px.as_decimal(),
                 qty=event.last_qty.as_decimal(),
                 fee=event.commission.as_decimal(),
-                realized_pnl=Decimal("0"),
+                realized_pnl=realized_pnl,
                 ts_event_ns=int(event.ts_event),
                 cash_after=cash,
             )
             signed_qty = strategy._signed_position_qty()
-            avg_entry = pos.avg_px_open.as_decimal() if (pos and signed_qty != 0) else None
+            raw_avg = getattr(pos, "avg_px_open", None) if (pos and signed_qty != 0) else None
+            avg_entry = (
+                raw_avg.as_decimal()
+                if (raw_avg is not None and hasattr(raw_avg, "as_decimal"))
+                else (Decimal(str(raw_avg)) if raw_avg is not None else None)
+            )
             pos_ev, pos_row = sync_position_row(
                 session,
                 account_id=account_id,

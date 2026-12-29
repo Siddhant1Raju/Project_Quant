@@ -64,3 +64,10 @@ def test_ws_relay_endpoint_rejects_bad_auth_and_publishes_valid(tmp_path: Path) 
         assert ok.json() == {"relayed": True, "channel": "orders"}
         assert len(published) == 1
         assert published[0][0] == "orders"
+
+        bad_channel = local_client.post(
+            "/api/live/ws-relay",
+            headers={RELAY_TOKEN_HEADER: "unit-test-token"},
+            json={"channel": "arbitrary", "eventType": "Nope"},
+        )
+        assert bad_channel.status_code == 400

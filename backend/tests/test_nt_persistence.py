@@ -91,10 +91,68 @@ def test_persist_order_filled_is_idempotent_and_direction_aware() -> None:
         assert created2 is False
         assert order1.id == order2.id
         assert fill1.id == fill2.id
+        assert order2.filled_qty == Decimal("0.1")
+        assert order2.avg_fill_price == Decimal("95000")
         assert len(session.execute(select(OrderRow)).scalars().all()) == 1
         assert len(session.execute(select(FillRow)).scalars().all()) == 1
         assert order_to_dict(order1)["side"] == "SELL"
         assert fill_to_dict(fill1)["exchange_trade_id"] == "T-9001"
+
+
+def test_partial_fills_and_replay_do_not_double_count() -> None:
+    sf = _make_sqlite_sf()
+    with sf() as session:
+        persist_order_filled(
+            session,
+            account_id="live-1",
+            instrument_id="binance_futures:BTCUSDT",
+            client_order_id="O-PART-1",
+            exchange_trade_id="T-P1",
+            side="BUY",
+            order_type="MARKET",
+            fill_price=Decimal("100"),
+            qty=Decimal("1"),
+            fee=Decimal("0.04"),
+            realized_pnl=Decimal("0"),
+            ts_event_ns=1_735_689_600_000_000_000,
+            order_qty=Decimal("2"),
+        )
+        o2, _, created2 = persist_order_filled(
+            session,
+            account_id="live-1",
+            instrument_id="binance_futures:BTCUSDT",
+            client_order_id="O-PART-1",
+            exchange_trade_id="T-P2",
+            side="BUY",
+            order_type="MARKET",
+            fill_price=Decimal("102"),
+            qty=Decimal("1"),
+            fee=Decimal("0.04"),
+            realized_pnl=Decimal("0"),
+            ts_event_ns=1_735_689_601_000_000_000,
+            order_qty=Decimal("2"),
+        )
+        # Replaying T-P1 AFTER T-P2 must NOT mutate filled_qty or avg_fill_price.
+        o_rep, _, created_rep = persist_order_filled(
+            session,
+            account_id="live-1",
+            instrument_id="binance_futures:BTCUSDT",
+            client_order_id="O-PART-1",
+            exchange_trade_id="T-P1",
+            side="BUY",
+            order_type="MARKET",
+            fill_price=Decimal("100"),
+            qty=Decimal("1"),
+            fee=Decimal("0.04"),
+            realized_pnl=Decimal("0"),
+            ts_event_ns=1_735_689_600_000_000_000,
+        )
+        session.commit()
+        assert created2 is True
+        assert created_rep is False
+        assert o2.qty == Decimal("2")
+        assert o_rep.filled_qty == Decimal("2")
+        assert o_rep.avg_fill_price == Decimal("101")
 
 
 def test_sync_position_row_tracks_short_pnl_margin_and_close() -> None:

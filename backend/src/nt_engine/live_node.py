@@ -39,7 +39,7 @@ from brokers.credentials import decrypt_credentials
 from brokers.risk_guard import RiskViolationError, assert_live_script_allowed
 from nt_engine.bars import make_bar_type
 from nt_engine.instruments import make_instrument_id, strip_decimal_zeros
-from nt_engine.live_guard import attach_live_guards
+from nt_engine.live_guard import attach_live_guards, is_kill_switch_active
 from nt_engine.strategies import BUILTIN_STRATEGY_REGISTRY
 from nt_engine.timeframes import interval_to_nt_spec
 from nt_engine.ws_bridge import RelayClient
@@ -81,13 +81,16 @@ def build_live_trading_node(
         if inst is None:
             raise ValueError(f"Unknown instrument '{inst_db_id}'")
         cred = session.execute(
-            select(BrokerCredentialRow).where(BrokerCredentialRow.venue == run.venue).limit(1)
+            select(BrokerCredentialRow)
+            .where(BrokerCredentialRow.venue == run.venue)
+            .order_by(BrokerCredentialRow.updated_at.desc())
+            .limit(1)
         ).scalar_one_or_none()
         if cred is None:
             raise ValueError(f"No encrypted credentials stored for venue '{run.venue}'")
         api_key, api_secret = decrypt_credentials(cred.encrypted_payload)
         risk_cfg = session.get(RiskGuardConfigRow, run.account_id)
-        max_order_int = int(risk_cfg.max_order_notional) if risk_cfg is not None else 10_000
+        max_order_int = max(1, int(risk_cfg.max_order_notional)) if risk_cfg is not None else 10_000
         params = dict(run.params_json or {})
         account_id, script_id = run.account_id, run.script_id
         venue_str, venue_sym, display_sym = run.venue, run.venue_symbol, inst.display_symbol
@@ -174,18 +177,33 @@ async def _run_live_async(run_id: str, stop_file: Path) -> None:
     factory = create_session_factory(engine)
     node: TradingNode | None = None
     try:
+        with session_scope(factory) as session:
+            run = session.get(LiveStrategyRunRow, run_id)
+            account_id = run.account_id if run is not None else ""
         node = build_live_trading_node(factory, run_id=run_id, stop_file=stop_file)
         with session_scope(factory) as session:
             row = session.get(LiveStrategyRunRow, run_id)
             if row is not None:
                 row.status = "running"
         run_task = asyncio.create_task(node.run_async())
+        stopped_by_request = False
         while not run_task.done():
-            if stop_file.exists():
+            if stop_file.exists() or (account_id and is_kill_switch_active(factory, account_id)):
+                stopped_by_request = True
+                for strat in node.trader.strategies():
+                    with contextlib.suppress(Exception):
+                        strat.cancel_all_orders(strat._instrument_id)
                 with contextlib.suppress(Exception):
                     await node.stop_async()
+                with contextlib.suppress(TimeoutError, Exception):
+                    await asyncio.wait_for(run_task, timeout=10.0)
                 break
             await asyncio.sleep(1.0)
+        if not stopped_by_request and run_task.done():
+            # Propagate any startup/runtime exception so status transitions to 'failed'.
+            exc = run_task.exception()
+            if exc is not None:
+                raise exc
         with session_scope(factory) as session:
             row = session.get(LiveStrategyRunRow, run_id)
             if row is not None:

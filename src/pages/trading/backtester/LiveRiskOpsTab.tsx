@@ -57,6 +57,22 @@ export function LiveRiskOpsTab({ selectedSymbol }: LiveRiskOpsTabProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedSymbol]);
 
+  const hasActiveRun = runs.some(
+    (r) => r.status === "starting" || r.status === "running" || r.status === "stopping",
+  );
+  useEffect(() => {
+    if (!hasActiveRun) return;
+    const id = window.setInterval(() => void loadAll(), 3000);
+    return () => window.clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasActiveRun]);
+
+  const hasFuturesCred = creds.some((c) => c.venue === "binance_futures");
+  const normSym = selectedSymbol.toUpperCase();
+  const isCryptoUsd =
+    (normSym.endsWith("USDT") || normSym.endsWith("USD")) && !normSym.startsWith("EUR") && !normSym.startsWith("GBP");
+  const futuresVenueSym = normSym.endsWith("USDT") ? normSym : `${normSym}T`;
+
   const handleSaveRisk = async (killActive = risk?.kill_switch_active ?? false) => {
     setBusy(true);
     try {
@@ -234,15 +250,13 @@ export function LiveRiskOpsTab({ selectedSymbol }: LiveRiskOpsTabProps) {
           <Button
             size="sm"
             variant="outline"
-            disabled={busy || !creds[0]}
+            disabled={busy || !hasFuturesCred || !isCryptoUsd}
             onClick={() =>
               void liveApi
                 .startLiveStrategy({
                   script_id: "sma_crossover",
                   venue: "binance_futures",
-                  venue_symbol: selectedSymbol.toUpperCase().endsWith("USDT")
-                    ? selectedSymbol.toUpperCase()
-                    : `${selectedSymbol.toUpperCase()}T`,
+                  venue_symbol: futuresVenueSym,
                   params: { environment: "DEMO", interval: "1h" },
                 })
                 .then(() => loadAll())

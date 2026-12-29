@@ -24,6 +24,8 @@ _FILL_NS = uuid.UUID("8d91e230-3c47-4f88-9f1a-6c2d7e81b202")
 _LEDGER_NS = uuid.UUID("c13e0a44-52d1-4a77-b84c-9981f02a3303")
 _POS_NS = uuid.UUID("2b77d901-8c34-49b2-a510-778e1b9c4404")
 
+DEFAULT_LIVE_ACCOUNT_ID = "00000000-0000-0000-0000-000000000002"
+
 
 def deterministic_order_id(account_id: str, client_order_id: str) -> str:
     return str(uuid.uuid5(_ORDER_NS, f"{account_id}:{client_order_id}"))
@@ -61,11 +63,21 @@ def persist_order_filled(
     realized_pnl: Decimal,
     ts_event_ns: int,
     cash_after: Decimal | None = None,
+    order_qty: Decimal | None = None,
 ) -> tuple[OrderRow, FillRow, bool]:
     """Idempotently upsert OrderRow and insert FillRow keyed by exchange_trade_id.
 
-    Returns ``(order_row, fill_row, created)`` where ``created`` is False on duplicate replay.
+    Checks ``exchange_trade_id`` FIRST so duplicate replays never double-count
+    ``order.filled_qty`` or corrupt ``avg_fill_price``.
     """
+    existing_fill = session.execute(
+        select(FillRow).where(FillRow.exchange_trade_id == exchange_trade_id)
+    ).scalar_one_or_none()
+    if existing_fill is not None:
+        existing_order = session.get(OrderRow, existing_fill.order_id)
+        if existing_order is not None:
+            return existing_order, existing_fill, False
+
     occurred_at = ns_to_utc_datetime(ts_event_ns)
     order_id = deterministic_order_id(account_id, client_order_id)
     order = session.execute(
@@ -82,7 +94,7 @@ def persist_order_filled(
             client_order_id=client_order_id,
             side=side.upper(),
             order_type=order_type.upper(),
-            qty=qty,
+            qty=order_qty if order_qty is not None else qty,
             price=fill_price,
             status="FILLED",
             filled_qty=qty,
@@ -96,14 +108,9 @@ def persist_order_filled(
             prev_val = (order.avg_fill_price or fill_price) * order.filled_qty
             order.avg_fill_price = (prev_val + fill_price * qty) / total_filled
         order.filled_qty = total_filled
+        order.qty = max(order.qty, order_qty or total_filled)
         order.status = "FILLED"
     session.flush()
-
-    existing_fill = session.execute(
-        select(FillRow).where(FillRow.exchange_trade_id == exchange_trade_id)
-    ).scalar_one_or_none()
-    if existing_fill is not None:
-        return order, existing_fill, False
 
     notional = fill_price * qty
     fill = FillRow(
@@ -182,11 +189,14 @@ def sync_position_row(
         session.flush()
         return "PositionOpened", row
 
+    flipped = row.side != side
     row.side = side
     row.qty = qty
     row.avg_entry = entry
+    if flipped:
+        row.opened_at = opened_at or datetime.now(tz=UTC)
     session.flush()
-    return "PositionUpdated", row
+    return ("PositionOpened" if flipped else "PositionUpdated"), row
 
 
 def account_to_dict(row: AccountRow) -> dict[str, Any]:
