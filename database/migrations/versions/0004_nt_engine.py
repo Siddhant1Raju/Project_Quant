@@ -31,25 +31,45 @@ def upgrade() -> None:
         "live_strategy_runs",
         sa.Column("id", sa.String(64), primary_key=True),
         sa.Column(
-            "account_id", sa.String(64), sa.ForeignKey("accounts.id"), index=True
+            "account_id",
+            sa.String(64),
+            sa.ForeignKey("accounts.id"),
+            nullable=False,
+            index=True,
         ),
         sa.Column(
-            "script_id", sa.String(64), sa.ForeignKey("python_scripts.id"), index=True
+            "script_id",
+            sa.String(64),
+            sa.ForeignKey("python_scripts.id"),
+            nullable=False,
+            index=True,
         ),
         sa.Column("strategy_class", sa.String(128), nullable=False),
         sa.Column("venue", sa.String(32), nullable=False),
         sa.Column("venue_symbol", sa.String(32), nullable=False),
         sa.Column("params_json", sa.JSON, nullable=False, server_default="{}"),
-        sa.Column("status", sa.String(16), index=True, server_default="starting"),
+        sa.Column(
+            "status",
+            sa.String(16),
+            nullable=False,
+            index=True,
+            server_default="starting",
+        ),
         sa.Column("node_instance_id", sa.String(64), nullable=True),
         sa.Column("error_message", sa.Text, nullable=True),
         sa.Column("started_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("stopped_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column(
-            "created_at", sa.DateTime(timezone=True), server_default=sa.func.now()
+            "created_at",
+            sa.DateTime(timezone=True),
+            nullable=False,
+            server_default=sa.func.now(),
         ),
         sa.Column(
-            "updated_at", sa.DateTime(timezone=True), server_default=sa.func.now()
+            "updated_at",
+            sa.DateTime(timezone=True),
+            nullable=False,
+            server_default=sa.func.now(),
         ),
     )
 

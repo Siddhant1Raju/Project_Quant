@@ -61,10 +61,11 @@ def _to_decimal(val: Any) -> Decimal:
 
 @dataclass
 class FillCaptureState:
-    """Tracks per-instrument signed qty and per-position cumulative realized PnL across fills."""
+    """Tracks per-instrument signed qty, avg entry, and cumulative realized PnL across fills."""
 
     fills: list[FillRecord] = field(default_factory=list)
     prior_signed_qty: dict[str, Decimal] = field(default_factory=dict)
+    prior_avg_entry: dict[str, Decimal] = field(default_factory=dict)
     prior_position_rpnl: dict[str, Decimal] = field(default_factory=dict)
 
 
@@ -90,6 +91,7 @@ def capture_fill_event(
     )
 
     prev_signed = state.prior_signed_qty.get(inst_key, Decimal("0"))
+    prev_avg_entry = state.prior_avg_entry.get(inst_key)
     is_close = (side == "BUY" and prev_signed < 0) or (side == "SELL" and prev_signed > 0)
 
     fill_price = _to_decimal(event.last_px)
@@ -121,11 +123,27 @@ def capture_fill_event(
         pos_qty_after = abs(new_signed)
         avg_entry_after = None
 
+    is_reversal = is_close and (prev_signed * new_signed < 0)
     state.prior_signed_qty[inst_key] = new_signed
+    if avg_entry_after is not None:
+        state.prior_avg_entry[inst_key] = avg_entry_after
+    else:
+        state.prior_avg_entry.pop(inst_key, None)
 
-    # Nautilus embeds entry/exit commissions inside position.realized_pnl.
-    # Restore legacy FillCore convention: 0 on entry; gross PnL (delta + exit fee) on close.
-    realized_pnl = (delta_rpnl + fee) if is_close else Decimal("0")
+    # Nautilus embeds entry/exit commissions inside position.realized_pnl, AND on a single-fill
+    # NETTING reversal it resets position.realized_pnl to only the opening half of the commission.
+    # Compute the closed leg directly on reversals; otherwise restore legacy gross PnL semantics.
+    if is_reversal and prev_avg_entry is not None:
+        closed_qty = abs(prev_signed)
+        realized_pnl = (
+            (fill_price - prev_avg_entry) * closed_qty
+            if prev_signed > 0
+            else (prev_avg_entry - fill_price) * closed_qty
+        )
+    elif is_close:
+        realized_pnl = delta_rpnl + fee
+    else:
+        realized_pnl = Decimal("0")
 
     source = source_override or _source_from_order_type(getattr(event, "order_type", None))
     record = FillRecord(

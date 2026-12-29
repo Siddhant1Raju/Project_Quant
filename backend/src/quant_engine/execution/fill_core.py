@@ -237,6 +237,7 @@ def _apply_sell(
         position_qty_after=remaining_qty,
         avg_entry_after=avg_after,
         cash_after=cash_after,
+        is_close=True,
     )
     base_entry_id = len(state.ledger)
     entries = (

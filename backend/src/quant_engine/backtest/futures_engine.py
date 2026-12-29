@@ -98,6 +98,7 @@ def run_futures_backtest(
         notional = (q * fill_p).quantize(USDT_QUANT, rounding=ROUND_DOWN)
         fee = (notional * fee_rate).quantize(USDT_QUANT, rounding=ROUND_DOWN)
         realized = Decimal("0")
+        is_close = False
         delta = q if side == "BUY" else -q
         if (
             signed_qty == Decimal("0")
@@ -112,6 +113,7 @@ def run_futures_backtest(
             )
             signed_qty += delta
         else:
+            is_close = True
             prev_sign = 1 if signed_qty > Decimal("0") else -1
             close_q = min(abs(signed_qty), q)
             realized = (
@@ -154,6 +156,7 @@ def run_futures_backtest(
                 position_qty_after=abs(signed_qty),
                 avg_entry_after=entry_price if signed_qty != Decimal("0") else None,
                 cash_after=cash,
+                is_close=is_close,
             )
         )
 

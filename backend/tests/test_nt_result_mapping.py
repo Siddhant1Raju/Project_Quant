@@ -123,3 +123,51 @@ def test_short_roundtrip_sets_is_close_and_gross_realized_pnl() -> None:
     )
     assert metrics.closed_trades == 1
     assert metrics.win_rate_pct == 100.0
+
+
+def test_single_fill_netting_reversal_computes_closed_leg_gross_pnl() -> None:
+    state = FillCaptureState()
+    inst = _InstId(symbol=_Sym("BTCUSDT-PERP"), full="BTCUSDT-PERP.BINANCE")
+
+    # Open long 0.021 @ 93607.74, comm 1.96576254.
+    open_ev = _FakeEvent(
+        instrument_id=inst,
+        order_side=OrderSide.BUY,
+        order_type=OrderType.MARKET,
+        last_px=Decimal("93607.74"),
+        last_qty=Decimal("0.021"),
+        commission=_Money(Decimal("1.96576254")),
+        ts_event=1_700_000_000_000_000_000,
+        position_id="P-NET-1",
+    )
+    open_pos = _FakePosition(
+        quantity=Decimal("0.021"),
+        signed_qty=Decimal("0.021"),
+        avg_px_open=Decimal("93607.74"),
+        realized_pnl=_Money(Decimal("-1.96576254")),
+    )
+    capture_fill_event(state, open_ev, position=open_pos, cash_after=Decimal("9998.03423746"))
+
+    # Reverse long->short via SELL 0.042 @ 93838.04.
+    # Nautilus resets pos.realized_pnl to -comm/2 (-1.97059884) under the same position_id.
+    rev_ev = _FakeEvent(
+        instrument_id=inst,
+        order_side=OrderSide.SELL,
+        order_type=OrderType.MARKET,
+        last_px=Decimal("93838.04"),
+        last_qty=Decimal("0.042"),
+        commission=_Money(Decimal("3.94119768")),
+        ts_event=1_700_000_003_600_000_000,
+        position_id="P-NET-1",
+    )
+    rev_pos = _FakePosition(
+        quantity=Decimal("0.021"),
+        signed_qty=Decimal("-0.021"),
+        avg_px_open=Decimal("93838.04"),
+        realized_pnl=_Money(Decimal("-1.97059884")),
+    )
+    f_rev = capture_fill_event(state, rev_ev, position=rev_pos, cash_after=Decimal("9998.92933978"))
+    assert f_rev.is_close is True
+    expected_gross = (Decimal("93838.04") - Decimal("93607.74")) * Decimal("0.021")
+    assert f_rev.realized_pnl == expected_gross
+    assert f_rev.avg_entry_after == Decimal("93838.04")

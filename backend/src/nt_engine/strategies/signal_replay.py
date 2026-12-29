@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from decimal import Decimal
 from typing import Any
 
@@ -12,6 +13,19 @@ from nautilus_trader.model.objects import Price, Quantity
 from nautilus_trader.trading.config import StrategyConfig
 
 from nt_engine.strategies.base import QuantBaseStrategy
+
+
+def _parse_finite_positive_decimal(raw: Any) -> Decimal | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    try:
+        as_float = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(as_float) or as_float <= 0.0:
+        return None
+    dec = Decimal(str(raw))
+    return dec if dec.is_finite() and dec > 0 else None
 
 
 class SignalReplayConfig(StrategyConfig, frozen=True):
@@ -37,6 +51,7 @@ class SignalReplayStrategy(QuantBaseStrategy):
         size_increment: Decimal,
         min_notional: Decimal,
         taker_fee_rate: Decimal,
+        leverage: Decimal = Decimal("1"),
         params: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(
@@ -49,6 +64,7 @@ class SignalReplayStrategy(QuantBaseStrategy):
             size_increment=size_increment,
             min_notional=min_notional,
             taker_fee_rate=taker_fee_rate,
+            leverage=leverage,
         )
         self._signal_map = signal_map
         self._price_prec = price_precision
@@ -70,18 +86,19 @@ class SignalReplayStrategy(QuantBaseStrategy):
         if sig == 1 and signed_qty == 0:
             qty = self._calc_affordable_qty(price, self.pct_cash)
             if qty is not None:
-                sl = row.get("sl_price")
-                tp = row.get("tp_price")
-                if sl is not None or tp is not None:
-                    self._pending_brackets = (
-                        Decimal(str(sl)) if sl is not None else None,
-                        Decimal(str(tp)) if tp is not None else None,
-                    )
+                self.cancel_all_orders(self._instrument_id)
+                sl_dec = _parse_finite_positive_decimal(row.get("sl_price"))
+                tp_dec = _parse_finite_positive_decimal(row.get("tp_price"))
+                if sl_dec is not None or tp_dec is not None:
+                    self._pending_brackets = (sl_dec, tp_dec)
+                else:
+                    self._pending_brackets = None
                 self._note_signal("BUY")
                 self.submit_order(
                     self.order_factory.market(self._instrument_id, OrderSide.BUY, qty)
                 )
         elif sig == -1 and signed_qty > 0:
+            self._pending_brackets = None
             self.cancel_all_orders(self._instrument_id)
             close_qty = Quantity(abs(signed_qty), self._size_prec)
             self._note_signal("SELL")
@@ -91,10 +108,16 @@ class SignalReplayStrategy(QuantBaseStrategy):
 
     def on_order_filled(self, event: Any) -> None:
         super().on_order_filled(event)
+        # When an exit closes the position flat, cancel any resting sibling SL/TP leg.
+        if self._signed_position_qty() == 0:
+            self.cancel_all_orders(self._instrument_id)
+            self._pending_brackets = None
+            return
         # Attach SL/TP exits strictly post-fill (tp_post_only=False) so triggers match live book.
         if self._pending_brackets is not None and event.order_side == OrderSide.BUY:
             sl_dec, tp_dec = self._pending_brackets
             self._pending_brackets = None
+            self.cancel_all_orders(self._instrument_id)
             qty = event.last_qty
             if sl_dec is not None:
                 self.submit_order(

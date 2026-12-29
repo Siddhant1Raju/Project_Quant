@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -55,9 +56,13 @@ def _build_strategy(
     instrument: Any,
     bar_type: Any,
     quote_currency: str,
+    leverage: Decimal,
+    is_futures: bool,
     params: dict[str, Any],
 ) -> QuantBaseStrategy:
     script_id = str(payload["script_id"])
+    if not is_futures and bool(params.get("allow_short", False)):
+        raise ValueError("allow_short=True is only supported on futures/MARGIN venues")
     size_inc = Decimal(strip_decimal_zeros(str(payload["step_size"])))
     min_notional = Decimal(str(payload["min_notional"]))
     taker_fee_rate = Decimal(str(payload.get("taker_fee_bps", "10"))) / Decimal("10000")
@@ -71,6 +76,7 @@ def _build_strategy(
         "size_increment": size_inc,
         "min_notional": min_notional,
         "taker_fee_rate": taker_fee_rate,
+        "leverage": leverage,
         "params": params,
     }
 
@@ -86,9 +92,10 @@ def _build_strategy(
     gen_fn = namespace.get("generate_signals")
     if not callable(gen_fn):
         raise ValueError(f"Script '{script_id}' has no callable generate_signals(df, params)")
-    if df.height >= 25:
-        verify_vectorized_prefix_canary(df, gen_fn, params=params)
-    sig_df = gen_fn(df, params)
+    ordered_df = df.sort("ts")
+    if ordered_df.height >= 25:
+        verify_vectorized_prefix_canary(ordered_df, gen_fn, params=params)
+    sig_df = gen_fn(ordered_df, params)
     return SignalReplayStrategy(
         SignalReplayConfig(),
         signal_map=_signals_df_to_map(sig_df),
@@ -153,6 +160,7 @@ def run_nautilus_backtest_df(
         )
         engine.add_data(bars)
 
+        leverage = Decimal(str(params.get("leverage", 5))) if is_futures else Decimal("1")
         # 3. Strategy + run.
         strategy = _build_strategy(
             payload,
@@ -161,6 +169,8 @@ def run_nautilus_backtest_df(
             instrument=instrument,
             bar_type=bar_type,
             quote_currency=quote_code,
+            leverage=leverage,
+            is_futures=is_futures,
             params=params,
         )
         engine.add_strategy(strategy)
@@ -178,7 +188,8 @@ def run_nautilus_backtest_df(
             strategy,
         )
     finally:
-        engine.dispose()
+        with contextlib.suppress(Exception):
+            engine.dispose()
 
 
 def run_nautilus_backtest(payload: dict[str, Any]) -> BacktestResult:

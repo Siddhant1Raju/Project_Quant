@@ -167,7 +167,11 @@ def submit_backtest(body: CreateBacktestRequest, request: Request) -> dict[str, 
             venue_symbols.append(inst.venue_symbol)
             venue = inst.venue
             taker_fee_bps = str(inst.taker_fee_bps)
-            if venue == "binance_futures":
+            if body.engine == "nautilus" and venue not in ("binance_spot", "binance_futures"):
+                raise HTTPException(
+                    status_code=400, detail=f"engine=nautilus unsupported venue '{venue}'"
+                )
+            if venue == "binance_futures" and body.engine != "nautilus":
                 try:
                     assert_futures_prerequisites(data_dir, inst.venue_symbol)
                 except FuturesDataMissingError as exc:
