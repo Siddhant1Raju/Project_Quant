@@ -7,8 +7,9 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Protocol
 
+from nautilus_trader.model.enums import AssetClass
 from nautilus_trader.model.identifiers import InstrumentId, Symbol
-from nautilus_trader.model.instruments import CryptoPerpetual, CurrencyPair, Equity
+from nautilus_trader.model.instruments import CryptoPerpetual, CurrencyPair, Equity, FuturesContract
 from nautilus_trader.model.objects import Currency, Money, Price, Quantity
 
 from nt_engine.venues import (
@@ -164,6 +165,50 @@ def build_equity(
         ts_event=ts_ns,
         ts_init=ts_ns,
         info={"display_symbol": inst.display_symbol},
+    )
+
+
+def build_futures_contract(
+    *,
+    contract_code: str,
+    exchange: str,
+    underlying: str,
+    asset_class: str,
+    currency: str,
+    tick_size: Decimal,
+    multiplier: Decimal,
+    activation_ns: int,
+    expiration_ns: int,
+    lot_size: int = 1,
+    fee_bps: Decimal = Decimal("0"),
+    ts_ns: int = 0,
+) -> FuturesContract:
+    """Construct a concrete dated FuturesContract (FX or COMMODITY) for CME/COMEX/NYMEX."""
+    ac_map = {"fx": AssetClass.FX, "commodity": AssetClass.COMMODITY}
+    ac_key = asset_class.strip().lower()
+    if ac_key not in ac_map:
+        raise ValueError(f"Unsupported FuturesContract asset_class '{asset_class}'")
+    code = contract_code.strip().upper()
+    exch = exchange.strip().upper()
+    price_inc = Price.from_str(strip_decimal_zeros(tick_size))
+    fee_rate = fee_bps / Decimal("10000")
+    mult_qty = Quantity.from_str(strip_decimal_zeros(multiplier))
+    return FuturesContract(
+        instrument_id=InstrumentId.from_str(f"{code}.{exch}"),
+        raw_symbol=Symbol(code),
+        asset_class=ac_map[ac_key],
+        currency=Currency.from_str(currency.strip().upper()),
+        price_precision=price_inc.precision,
+        price_increment=price_inc,
+        multiplier=mult_qty,
+        lot_size=Quantity.from_int(max(1, lot_size)),
+        underlying=underlying.strip().upper(),
+        activation_ns=activation_ns,
+        expiration_ns=expiration_ns,
+        maker_fee=fee_rate,
+        taker_fee=fee_rate,
+        ts_event=ts_ns,
+        ts_init=ts_ns,
     )
 
 

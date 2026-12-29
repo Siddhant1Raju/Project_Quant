@@ -39,11 +39,12 @@ def validate_live_order(
     qty: Decimal,
     reference_price: Decimal,
     signed_position_qty: Decimal,
+    multiplier: Decimal = Decimal("1"),
 ) -> None:
     """Validate one live order using signed net position exposure (bidirectional=True)."""
     if reference_price <= 0:
         raise RiskViolationError("Invalid reference price (<= 0) blocked by live RiskGuard")
-    current_signed_notional = signed_position_qty * reference_price
+    current_signed_notional = signed_position_qty * reference_price * multiplier
     with session_scope(session_factory) as session:
         validate_pre_trade_risk(
             session,
@@ -56,6 +57,7 @@ def validate_live_order(
             current_position_notional=current_signed_notional,
             bidirectional=True,
             script_id=script_id,
+            multiplier=multiplier,
         )
 
 

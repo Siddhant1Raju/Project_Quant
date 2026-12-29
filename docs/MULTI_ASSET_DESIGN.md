@@ -1,6 +1,6 @@
 # Multi-Asset Design Gate — Project Quant (Phase 4)
 
-> **Status**: Phase 4A implemented (stocks spot `Equity` + `DividendModule` + multiplier-aware sizing); Phase 4B & 4C pending.
+> **Status**: Phase 4A (`Equity` + `DividendModule`) & Phase 4B (`FuturesContract` + rollover/stitching + CME Globex calendar + multiplier-aware `RiskGuard`) implemented; Phase 4C (IBKR live adapter) pending.
 > **Prerequisite**: NautilusTrader `1.231.0` migration Phases 1, 1.5, 2, and 3 complete on `main` (`025101d`).
 > **Phase 3.5 note**: Legacy manual Binance REST (`brokers/binance_live.py`, `binance_signing.py`, manual `/api/live/orders` & `/api/live/reconcile`) stays until the §10.6 DEMO/testnet smoke test has run cleanly.
 
@@ -102,13 +102,13 @@ Decision: **keep Project Quant's Parquet lake as the single backtest store** —
 
 ## 9. Concrete Phase 4 implementation slices (after sign-off)
 
-1. **Phase 4A — Stocks Spot (`Equity` + dividends)**:
+1. **Phase 4A — Stocks Spot (`Equity` + dividends)** *(done)*:
    - Add `build_equity(...)` in `nt_engine/instruments.py`, multiplier/precision-safe sizing & `Money` quantum.
    - Add `DividendModule(SimulationModule)` reusing `corporate_actions.py`.
    - Backtest tests on local `AAPL` / `RELIANCE.NS` fixtures.
-2. **Phase 4B — Futures Contracts & Rollover (`FuturesContract`)**:
-   - Add `build_futures_contract(...)`, `nt_engine/rollover.py` (schedule + unadjusted execution roll), and CME Globex calendar rules in `data/calendars.py`.
-   - Multiplier-aware `RiskGuard` + `LiveRiskEngineConfig`.
+2. **Phase 4B — Futures Contracts & Rollover (`FuturesContract`)** *(done)*:
+   - Add `build_futures_contract(...)`, `nt_engine/rollover.py` (schedule + live alerts + Panama/ratio signal stitching), and CME Globex calendar rules in `data/cme_calendar.py`.
+   - Multiplier-aware `RiskGuard` (`brokers/risk_guard.py`) + `nt_engine/live_guard.py`.
 3. **Phase 4C — IBKR Live Adapter (gated on `ibapi` optional extra + paper Gateway)**:
    - `nt_engine/adapters/ibkr.py` wrapping `InteractiveBrokersDataClientConfig` / `ExecClientConfig`.
    - Per-run `client_id` allocator & `(venue, account_code)` live accounts.

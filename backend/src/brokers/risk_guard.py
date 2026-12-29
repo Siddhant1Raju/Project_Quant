@@ -128,6 +128,7 @@ def validate_pre_trade_risk(
     current_position_notional: Decimal = Decimal("0"),
     bidirectional: bool = False,
     script_id: str | None = None,
+    multiplier: Decimal = Decimal("1"),
 ) -> RiskGuardConfigRow:
     """Validate pre-trade limits and trip kill-switch automatically on daily drawdown breach."""
     cfg = get_or_create_risk_config(session, account_id)
@@ -153,7 +154,7 @@ def validate_pre_trade_risk(
                 f"Symbol '{venue_symbol}' is not in Risk Guard symbol whitelist"
             )
 
-    order_notional = qty * price
+    order_notional = qty * price * multiplier
     if order_notional > cfg.max_order_notional:
         raise RiskViolationError(
             f"Order notional {order_notional:.2f} exceeds limit {cfg.max_order_notional}"
