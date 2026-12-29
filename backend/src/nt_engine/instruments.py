@@ -8,12 +8,13 @@ from decimal import Decimal
 from typing import Any, Protocol
 
 from nautilus_trader.model.identifiers import InstrumentId, Symbol
-from nautilus_trader.model.instruments import CryptoPerpetual, CurrencyPair
+from nautilus_trader.model.instruments import CryptoPerpetual, CurrencyPair, Equity
 from nautilus_trader.model.objects import Currency, Money, Price, Quantity
 
 from nt_engine.venues import (
     assert_phase1_venue_supported,
     base_asset_for_payload,
+    is_equity_venue,
     is_futures_venue,
     quote_currency_for_payload,
     venue_to_nt,
@@ -139,13 +140,36 @@ def build_crypto_spot(
     )
 
 
+def build_equity(
+    inst: InstrumentRowLike,
+    *,
+    ts_ns: int = 0,
+) -> Equity:
+    """Construct a whole-share spot Equity instrument (USD/INR CASH account)."""
+    instrument_id = make_instrument_id(inst.venue, inst.venue_symbol)
+    price_inc = Price.from_str(strip_decimal_zeros(inst.tick_size))
+    lot_dec = Decimal(strip_decimal_zeros(inst.step_size))
+    lot_int = max(1, int(lot_dec)) if lot_dec >= 1 else 1
+    return Equity(
+        instrument_id=instrument_id,
+        raw_symbol=Symbol(inst.venue_symbol.upper()),
+        currency=Currency.from_str(inst.quote_asset.upper()),
+        price_precision=price_inc.precision,
+        price_increment=price_inc,
+        lot_size=Quantity.from_int(lot_int),
+        ts_event=ts_ns,
+        ts_init=ts_ns,
+        info={"display_symbol": inst.display_symbol},
+    )
+
+
 def build_instrument_from_payload(
     payload: Mapping[str, Any],
     *,
     margin_maint: Decimal = Decimal("0.005"),
     ts_ns: int = 0,
-) -> CryptoPerpetual | CurrencyPair:
-    """Build a Phase 1 Nautilus instrument from a worker job payload."""
+) -> CryptoPerpetual | CurrencyPair | Equity:
+    """Build a Nautilus instrument from a worker job payload."""
     venue = str(payload["venue"])
     assert_phase1_venue_supported(venue)
     spec = SimpleInstrumentSpec(
@@ -161,4 +185,6 @@ def build_instrument_from_payload(
     )
     if is_futures_venue(venue):
         return build_crypto_perpetual(spec, margin_maint=margin_maint, ts_ns=ts_ns)
+    if is_equity_venue(venue):
+        return build_equity(spec, ts_ns=ts_ns)
     return build_crypto_spot(spec, ts_ns=ts_ns)

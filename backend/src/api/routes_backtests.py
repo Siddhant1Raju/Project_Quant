@@ -166,7 +166,12 @@ def submit_backtest(body: CreateBacktestRequest, request: Request) -> dict[str, 
             venue_symbols.append(inst.venue_symbol)
             venue = inst.venue
             taker_fee_bps = str(inst.taker_fee_bps)
-            if body.engine == "nautilus" and venue not in ("binance_spot", "binance_futures"):
+            if body.engine == "nautilus" and venue not in (
+                "binance_spot",
+                "binance_futures",
+                "alpaca_stocks",
+                "yahoo",
+            ):
                 raise HTTPException(
                     status_code=400, detail=f"engine=nautilus unsupported venue '{venue}'"
                 )

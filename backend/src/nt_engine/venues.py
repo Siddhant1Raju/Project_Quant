@@ -5,7 +5,11 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-PHASE1_SUPPORTED_VENUES: frozenset[str] = frozenset({"binance_spot", "binance_futures"})
+PHASE4A_EQUITY_VENUES: frozenset[str] = frozenset({"alpaca_stocks", "yahoo"})
+SUPPORTED_BACKTEST_VENUES: frozenset[str] = frozenset(
+    {"binance_spot", "binance_futures", "alpaca_stocks", "yahoo"}
+)
+PHASE1_SUPPORTED_VENUES: frozenset[str] = SUPPORTED_BACKTEST_VENUES
 
 _REPO_TO_NT_VENUE: dict[str, str] = {
     "binance_spot": "BINANCE",
@@ -41,13 +45,18 @@ def is_futures_venue(venue: str) -> bool:
     return venue.strip().lower() == "binance_futures"
 
 
+def is_equity_venue(venue: str) -> bool:
+    """Return True when the venue uses single-currency CASH Equity instruments."""
+    return venue.strip().lower() in PHASE4A_EQUITY_VENUES
+
+
 def assert_phase1_venue_supported(venue: str) -> None:
-    """Fail fast for venues deferred to Phase 4 multi-asset work."""
+    """Fail fast for venues not yet wired into Nautilus backtesting."""
     key = venue.strip().lower()
-    if key not in PHASE1_SUPPORTED_VENUES:
+    if key not in SUPPORTED_BACKTEST_VENUES:
         raise ValueError(
-            f"engine=nautilus unsupported venue '{venue}' in Phase 1 "
-            f"(supported: {', '.join(sorted(PHASE1_SUPPORTED_VENUES))})"
+            f"engine=nautilus unsupported venue '{venue}' "
+            f"(supported: {', '.join(sorted(SUPPORTED_BACKTEST_VENUES))})"
         )
 
 

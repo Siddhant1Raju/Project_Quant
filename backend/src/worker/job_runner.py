@@ -53,6 +53,7 @@ def _run_payload(payload: dict[str, Any]) -> dict[str, Any]:
         "engine": "nautilus",
         "nt_version": nautilus_trader.__version__,
         "funding_model": nt_result.funding_model,
+        "corporate_actions_model": nt_result.corporate_actions_model,
         "liquidation_model": "none",
     }
     save_backtest_artifacts(data_dir, nt_result, strategy_source=source_code, metadata=metadata)

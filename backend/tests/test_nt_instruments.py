@@ -69,9 +69,9 @@ def test_build_crypto_spot_and_unsupported_venue() -> None:
     with pytest.raises(ValueError, match="unsupported venue"):
         build_instrument_from_payload(
             {
-                "venue": "alpaca_stocks",
-                "venue_symbol": "AAPL",
-                "tick_size": "0.01",
+                "venue": "mt5",
+                "venue_symbol": "EURUSD",
+                "tick_size": "0.0001",
                 "step_size": "1",
                 "min_notional": "1",
             }

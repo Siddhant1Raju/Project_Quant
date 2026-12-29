@@ -34,6 +34,7 @@ class QuantBaseStrategy(Strategy):  # type: ignore[misc]
         min_notional: Decimal,
         taker_fee_rate: Decimal,
         leverage: Decimal = Decimal("1"),
+        multiplier: Decimal = Decimal("1"),
         params: dict[str, Any] | None = None,
     ) -> None:
         _ = params
@@ -47,6 +48,7 @@ class QuantBaseStrategy(Strategy):  # type: ignore[misc]
         self._min_notional = min_notional
         self._taker_fee_rate = taker_fee_rate
         self._leverage = leverage
+        self._multiplier = multiplier
 
         self._fill_state = FillCaptureState()
         self.recorded_points: list[tuple[datetime, Decimal, Decimal]] = []
@@ -91,14 +93,14 @@ class QuantBaseStrategy(Strategy):  # type: ignore[misc]
         if free is None:
             return None
         budget = free.as_decimal() * self._leverage * pct_cash
-        denom = price * (Decimal("1") + self._taker_fee_rate * self._leverage)
+        denom = price * self._multiplier * (Decimal("1") + self._taker_fee_rate * self._leverage)
         raw_qty = budget / denom
         if self._size_inc > 0:
             stepped = (raw_qty / self._size_inc).to_integral_value(rounding=ROUND_DOWN)
             qty_dec = stepped * self._size_inc
         else:
             qty_dec = raw_qty
-        if qty_dec <= 0 or qty_dec * price < self._min_notional:
+        if qty_dec <= 0 or qty_dec * price * self._multiplier < self._min_notional:
             return None
         return Quantity(qty_dec, self._size_prec)
 

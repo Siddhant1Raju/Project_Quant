@@ -26,6 +26,7 @@ class BacktestResult:
     metrics: BacktestMetrics
     equity_curve: list[EquityPoint]
     funding_model: str = "none"
+    corporate_actions_model: str = "none"
 
 
 class BacktestResultLike(Protocol):

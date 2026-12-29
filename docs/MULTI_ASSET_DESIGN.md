@@ -1,6 +1,6 @@
 # Multi-Asset Design Gate — Project Quant (Phase 4)
 
-> **Status**: Design gate only (no Phase 4 code started).
+> **Status**: Phase 4A implemented (stocks spot `Equity` + `DividendModule` + multiplier-aware sizing); Phase 4B & 4C pending.
 > **Prerequisite**: NautilusTrader `1.231.0` migration Phases 1, 1.5, 2, and 3 complete on `main` (`025101d`).
 > **Phase 3.5 note**: Legacy manual Binance REST (`brokers/binance_live.py`, `binance_signing.py`, manual `/api/live/orders` & `/api/live/reconcile`) stays until the §10.6 DEMO/testnet smoke test has run cleanly.
 
