@@ -9,11 +9,10 @@ from typing import Any
 
 import polars as pl
 from nautilus_trader.backtest.modules import SimulationModule, SimulationModuleConfig
+from nautilus_trader.model.data import Bar
 from nautilus_trader.model.enums import PriceType
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.model.objects import Currency, Money
-
-_USDT_QUANT = Decimal("0.00000001")
 
 
 @dataclass(frozen=True)
@@ -46,17 +45,32 @@ def load_funding_schedule(
     """Convert Project Quant funding.parquet (and optional mark_candles) into sorted events."""
     if funding_df.is_empty():
         return ()
+    missing = {"ts", "funding_rate"} - set(funding_df.columns)
+    if missing:
+        raise ValueError(f"funding_df missing required columns: {sorted(missing)}")
 
     mark_map: dict[int, Decimal] = {}
-    if mark_df is not None and not mark_df.is_empty() and "close" in mark_df.columns:
-        m_sorted = mark_df.sort("ts")
-        m_ts = m_sorted.get_column("ts").dt.epoch("ns").to_list()
-        m_closes = m_sorted.get_column("close").to_list()
-        for ts_val, close_val in zip(m_ts, m_closes, strict=True):
-            if close_val is not None and math.isfinite(float(close_val)) and float(close_val) > 0:
-                mark_map[int(ts_val)] = Decimal(str(close_val))
+    if mark_df is not None and not mark_df.is_empty() and {"ts", "close"}.issubset(mark_df.columns):
+        m_sorted = mark_df.filter(pl.col("ts").is_not_null()).sort("ts")
+        if not m_sorted.is_empty():
+            m_ts = m_sorted.get_column("ts").dt.epoch("ns").to_list()
+            m_closes = m_sorted.get_column("close").to_list()
+            for ts_val, close_val in zip(m_ts, m_closes, strict=True):
+                if (
+                    close_val is not None
+                    and math.isfinite(float(close_val))
+                    and float(close_val) > 0
+                ):
+                    mark_map[int(ts_val)] = Decimal(str(close_val))
 
-    f_sorted = funding_df.sort("ts")
+    f_sorted = (
+        funding_df.filter(pl.col("ts").is_not_null())
+        .sort("ts")
+        .unique(subset=["ts"], keep="last", maintain_order=True)
+    )
+    if f_sorted.is_empty():
+        return ()
+
     ts_list = f_sorted.get_column("ts").dt.epoch("ns").to_list()
     events: list[FundingEvent] = []
     for i, row in enumerate(f_sorted.iter_rows(named=True)):
@@ -86,11 +100,15 @@ class FundingModuleConfig(SimulationModuleConfig):  # type: ignore[misc]
 
 
 class FundingModule(SimulationModule):  # type: ignore[misc]
-    """Settles preloaded perpetual funding payments inside SimulationModule.process(ts_now).
+    """Settles preloaded perpetual funding payments in SimulationModule.pre_process(Bar).
 
-    Verified in Nautilus 1.231.0: BacktestEngine calls ONLY ``process(ts_now)`` on modules
-    (never ``pre_process`` / ``on_funding_rate``), accepts cash adjustments via
-    ``self.exchange.adjust_account(Money(...))``, and requires ``log_diagnostics(logger)``.
+    Verified in Nautilus 1.231.0: BacktestEngine calls ``pre_process(Bar)`` BEFORE
+    ``Strategy.on_bar`` and ``on_order_filled``, and ``process(ts_now)`` AFTER both.
+    Settling in ``pre_process`` charges the position held during the bar (never a
+    0-second-old position opened at bar close, and never skipping a position closed at
+    bar close) and keeps bar-close equity curves and sizing synchronized.
+
+    Note: ``adjust_account`` permits negative balances until liquidation is implemented.
     """
 
     def __init__(
@@ -104,6 +122,7 @@ class FundingModule(SimulationModule):  # type: ignore[misc]
         super().__init__(config)
         self._instrument_id = instrument_id
         self._quote_ccy = Currency.from_str(quote_currency.upper())
+        self._quantum = Decimal(1).scaleb(-self._quote_ccy.precision)
         self._schedule = schedule
         self._idx = 0
         self.total_funding = Decimal("0")
@@ -118,30 +137,34 @@ class FundingModule(SimulationModule):  # type: ignore[misc]
             total += Decimal(str(pos.signed_qty))
         return total
 
-    def _resolve_mark_price(self, event: FundingEvent) -> Decimal | None:
+    def _resolve_mark_price(
+        self,
+        event: FundingEvent,
+        fallback_mark: Decimal | None,
+    ) -> Decimal | None:
         if event.mark_price is not None and event.mark_price > 0:
             return event.mark_price
+        if fallback_mark is not None and fallback_mark > 0:
+            return fallback_mark
         px = self.exchange.cache.price(self._instrument_id, PriceType.LAST)
         if px is None:
             return None
         dec: Decimal = px.as_decimal()
         return dec if dec > 0 else None
 
-    def process(self, ts_now: int) -> None:
-        if self.exchange is None:
-            return
+    def _settle_up_to(self, ts_now: int, *, fallback_mark: Decimal | None) -> None:
         while self._idx < len(self._schedule) and ts_now >= self._schedule[self._idx].ts_ns:
             event = self._schedule[self._idx]
             self._idx += 1
             signed_qty = self._current_signed_qty()
             if signed_qty == 0:
                 continue
-            mark_px = self._resolve_mark_price(event)
+            mark_px = self._resolve_mark_price(event, fallback_mark)
             if mark_px is None:
                 continue
             # Positive funding rate: longs pay (-), shorts receive (+).
             adjustment = (-signed_qty * mark_px * event.rate).quantize(
-                _USDT_QUANT, rounding=ROUND_HALF_UP
+                self._quantum, rounding=ROUND_HALF_UP
             )
             if adjustment == 0:
                 continue
@@ -156,6 +179,17 @@ class FundingModule(SimulationModule):  # type: ignore[misc]
                     cash_adjustment=adjustment,
                 )
             )
+
+    def pre_process(self, data: Any) -> None:
+        if self.exchange is None or not isinstance(data, Bar):
+            return
+        if data.bar_type.instrument_id != self._instrument_id:
+            return
+        self._settle_up_to(int(data.ts_init), fallback_mark=data.close.as_decimal())
+
+    def process(self, ts_now: int) -> None:
+        # Settled in pre_process(Bar) so held positions are charged before on_bar/fills.
+        _ = ts_now
 
     def reset(self) -> None:
         self._idx = 0

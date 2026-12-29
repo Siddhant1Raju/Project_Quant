@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import polars as pl
+import pytest
 
 from nt_engine.funding import load_funding_schedule
 from nt_engine.runner import run_nautilus_backtest_df
@@ -167,3 +168,93 @@ def test_short_receives_positive_funding_rate() -> None:
     qty = res.state.fills[0].qty
     expected_final = Decimal("10000") + (qty * Decimal("900") * Decimal("0.01"))
     assert Decimal(str(res.metrics.final_equity)) == expected_final
+
+
+def test_funding_schedule_dedups_skips_null_ts_and_validates_columns() -> None:
+    t0 = datetime(2025, 1, 1, 0, 0, tzinfo=UTC)
+    dup_df = pl.DataFrame(
+        {
+            "ts": [t0, t0, None],
+            "funding_rate": [0.001, 0.002, 0.003],
+            "mark_price": [1000.0, 1000.0, 1000.0],
+        }
+    ).with_columns(pl.col("ts").cast(pl.Datetime("ms", "UTC")))
+    sched = load_funding_schedule(dup_df)
+    assert len(sched) == 1
+    assert sched[0].rate == Decimal("0.002")
+
+    bad_df = pl.DataFrame({"ts": [t0], "mark_price": [1000.0]}).with_columns(
+        pl.col("ts").cast(pl.Datetime("ms", "UTC"))
+    )
+    with pytest.raises(ValueError, match="missing required columns"):
+        load_funding_schedule(bad_df)
+
+
+def test_funding_boundary_does_not_charge_new_entry_and_charges_closed_position() -> None:
+    bars = _make_bars(10, price=1000.0)
+    # Boundary at bars[4].ts_init == bars[5].ts_event (05:00 UTC).
+    t_bound = bars["ts"][5]
+    funding_df = pl.DataFrame(
+        {"ts": [t_bound], "funding_rate": [0.01], "mark_price": [1000.0]}
+    ).with_columns(pl.col("ts").cast(pl.Datetime("ms", "UTC")))
+
+    open_at_bound = """
+import polars as pl
+def generate_signals(df, params):
+    n = df.height
+    sig = [0] * n
+    if n > 4:
+        sig[4] = 1
+    return df.select(pl.col("ts"), pl.Series("signal", sig, dtype=pl.Int8))
+"""
+    res_new, _ = run_nautilus_backtest_df(bars, _payload(open_at_bound), funding_df=funding_df)
+    # Position opened at 05:00 (0s old) must NOT be charged 05:00 funding.
+    assert Decimal(str(res_new.metrics.final_equity)) == Decimal("10000")
+
+    close_at_bound = """
+import polars as pl
+def generate_signals(df, params):
+    n = df.height
+    sig = [0] * n
+    if n > 0:
+        sig[0] = 1
+    if n > 4:
+        sig[4] = -1
+    return df.select(pl.col("ts"), pl.Series("signal", sig, dtype=pl.Int8))
+"""
+    res_close, strat_close = run_nautilus_backtest_df(
+        bars, _payload(close_at_bound), funding_df=funding_df
+    )
+    qty = res_close.state.fills[0].qty
+    expected = Decimal("10000") - (qty * Decimal("1000") * Decimal("0.01"))
+    # Position held [01:00..05:00] and closed at 05:00 MUST pay 05:00 funding,
+    # AND recorded_points[4] (04:00 bar closed at 05:00) reflects it immediately.
+    assert Decimal(str(res_close.metrics.final_equity)) == expected
+    assert strat_close.recorded_points[4][2] == expected
+
+
+def test_bar0_funding_and_1d_bars_do_not_retroactively_charge_entry() -> None:
+    start = datetime(2025, 1, 1, 0, 0, tzinfo=UTC)
+    bars_1d = pl.DataFrame(
+        {
+            "ts": [start + timedelta(days=i) for i in range(4)],
+            "open": [1000.0] * 4,
+            "high": [1005.0] * 4,
+            "low": [995.0] * 4,
+            "close": [1000.0] * 4,
+            "volume": [100.0] * 4,
+            "quote_volume": [100000.0] * 4,
+            "trade_count": [50] * 4,
+        }
+    ).with_columns(pl.col("ts").cast(pl.Datetime("ms", "UTC")))
+    # 4 settlements covering day 0 (00, 08, 16) + boundary 01-02 00:00.
+    f_ts = [start + timedelta(hours=h) for h in (0, 8, 16, 24)]
+    funding_df = pl.DataFrame(
+        {"ts": f_ts, "funding_rate": [0.01] * 4, "mark_price": [1000.0] * 4}
+    ).with_columns(pl.col("ts").cast(pl.Datetime("ms", "UTC")))
+
+    res, _ = run_nautilus_backtest_df(
+        bars_1d, _payload(_LONG_SCRIPT, interval="1d"), funding_df=funding_df
+    )
+    # Opened at day 0 close (01-02 00:00) -> 0s old, must pay $0.
+    assert Decimal(str(res.metrics.final_equity)) == Decimal("10000")
