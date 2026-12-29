@@ -98,6 +98,7 @@ def _build_job_payload(session: Session, job: ClaimedJob, data_dir: Path) -> dic
         "mode": script.mode,
         "venue": inst.venue,
         "venue_symbol": inst.venue_symbol,
+        "asset_class": inst.asset_class,
         "display_symbol": inst.display_symbol,
         "base_asset": inst.base_asset,
         "quote_asset": inst.quote_asset,

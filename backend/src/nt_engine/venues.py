@@ -66,7 +66,25 @@ def quote_currency_for_payload(payload: Mapping[str, Any]) -> str:
     if isinstance(raw, str) and raw.strip():
         return raw.strip().upper()
     venue = str(payload.get("venue", "")).strip().lower()
+    symbol = str(payload.get("venue_symbol", "")).strip().upper()
+    if venue == "yahoo" and (symbol.endswith(".NS") or symbol.endswith(".BO")):
+        return "INR"
     return _VENUE_DEFAULT_QUOTE.get(venue, "USDT")
+
+
+def assert_yahoo_equity_asset_class(venue: str, asset_class: str | None) -> None:
+    """Reject non-equity yahoo symbols (forex/cfd) until Phase 4B/FX routing is implemented."""
+    if venue.strip().lower() != "yahoo":
+        return
+    if asset_class is not None and asset_class.strip().lower() not in (
+        "equities",
+        "equity",
+        "stock",
+    ):
+        raise ValueError(
+            f"engine=nautilus does not yet support yahoo asset_class '{asset_class}' "
+            "(only 'equities' in Phase 4A)"
+        )
 
 
 def base_asset_for_payload(payload: Mapping[str, Any]) -> str:

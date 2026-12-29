@@ -52,6 +52,7 @@ class SignalReplayStrategy(QuantBaseStrategy):
         min_notional: Decimal,
         taker_fee_rate: Decimal,
         leverage: Decimal = Decimal("1"),
+        multiplier: Decimal = Decimal("1"),
         params: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(
@@ -65,6 +66,7 @@ class SignalReplayStrategy(QuantBaseStrategy):
             min_notional=min_notional,
             taker_fee_rate=taker_fee_rate,
             leverage=leverage,
+            multiplier=multiplier,
         )
         self._signal_map = signal_map
         self._price_prec = price_precision

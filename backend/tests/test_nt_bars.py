@@ -86,3 +86,21 @@ def test_df_to_nautilus_bars_empty() -> None:
         size_prec=3,
     )
     assert bars == []
+
+
+def test_df_to_nautilus_bars_sanitizes_nan_volume() -> None:
+    df = pl.DataFrame(
+        {
+            "ts": [datetime(2025, 1, 1, 0, 0, tzinfo=UTC)],
+            "open": [100.0],
+            "high": [101.0],
+            "low": [99.0],
+            "close": [100.5],
+            "volume": [float("nan")],
+        }
+    ).with_columns(pl.col("ts").cast(pl.Datetime("ms", "UTC")))
+    bars = df_to_nautilus_bars(
+        df, InstrumentId.from_str("AAPL.ALPACA"), 1, BarAggregation.DAY, price_prec=2, size_prec=0
+    )
+    assert len(bars) == 1
+    assert bars[0].volume.as_decimal() == 0

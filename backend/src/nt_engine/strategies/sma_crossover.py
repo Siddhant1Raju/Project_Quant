@@ -40,6 +40,7 @@ class SmaCrossoverStrategy(QuantBaseStrategy):
         min_notional: Decimal,
         taker_fee_rate: Decimal,
         leverage: Decimal = Decimal("1"),
+        multiplier: Decimal = Decimal("1"),
         params: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(
@@ -53,6 +54,7 @@ class SmaCrossoverStrategy(QuantBaseStrategy):
             min_notional=min_notional,
             taker_fee_rate=taker_fee_rate,
             leverage=leverage,
+            multiplier=multiplier,
         )
         cfg = params or {}
         self.fast = int(cfg.get("fast", config.fast))

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from decimal import Decimal
 
 import polars as pl
@@ -47,6 +48,12 @@ def df_to_nautilus_bars(
     for i, row in enumerate(sorted_df.iter_rows(named=True)):
         ts_event = int(ts_ns[i])
         ts_init = ts_event + interval_ns
+        raw_vol = row["volume"]
+        vol_dec = (
+            Decimal(str(raw_vol))
+            if (raw_vol is not None and math.isfinite(float(raw_vol)) and float(raw_vol) >= 0.0)
+            else Decimal("0")
+        )
         bars.append(
             Bar(
                 bar_type,
@@ -54,7 +61,7 @@ def df_to_nautilus_bars(
                 Price(Decimal(str(row["high"])), price_prec),
                 Price(Decimal(str(row["low"])), price_prec),
                 Price(Decimal(str(row["close"])), price_prec),
-                Quantity(Decimal(str(row["volume"])), size_prec),
+                Quantity(vol_dec, size_prec),
                 ts_event,
                 ts_init,
             )

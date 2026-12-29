@@ -6,6 +6,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 import polars as pl
+import pytest
 from nautilus_trader.model.instruments import Equity
 
 from nt_engine.dividends import load_dividend_schedule
@@ -70,7 +71,6 @@ def test_build_equity_precision_and_lot_size() -> None:
         {
             "venue": "yahoo",
             "venue_symbol": "RELIANCE.NS",
-            "quote_asset": "INR",
             "tick_size": "0.05",
             "step_size": "1",
             "min_notional": "1",
@@ -78,6 +78,19 @@ def test_build_equity_precision_and_lot_size() -> None:
     )
     assert isinstance(via_payload, Equity)
     assert str(via_payload.id) == "RELIANCE.NS.YAHOO"
+    assert str(via_payload.quote_currency) == "INR"
+
+    with pytest.raises(ValueError, match="asset_class 'forex'"):
+        build_instrument_from_payload(
+            {
+                "venue": "yahoo",
+                "venue_symbol": "EURUSD=X",
+                "asset_class": "forex",
+                "tick_size": "0.00001",
+                "step_size": "1000",
+                "min_notional": "0",
+            }
+        )
 
 
 def test_equity_backtest_credits_dividend_with_usd_precision() -> None:
@@ -120,3 +133,41 @@ def test_equity_backtest_credits_dividend_with_usd_precision() -> None:
         bars, {**payload, "source_code": _FLAT}, dividends=dividends
     )
     assert Decimal(str(res_flat.metrics.final_equity)) == Decimal("10000")
+
+    # Buy at ex_date - 1 (Jan 4) close -> MUST receive Jan 5 dividend.
+    buy_ex_minus_1 = """
+import polars as pl
+def generate_signals(df, params):
+    n = df.height
+    sig = [0] * n
+    if n > 3:
+        sig[3] = 1
+    return df.select(pl.col("ts"), pl.Series("signal", sig, dtype=pl.Int8))
+"""
+    res_buy_pre, _ = run_nautilus_backtest_df(
+        bars, {**payload, "source_code": buy_ex_minus_1}, dividends=dividends
+    )
+    assert Decimal(str(res_buy_pre.metrics.final_equity)) == Decimal("10062.5")
+
+    # Sell at ex_date - 1 (Jan 4) close -> MUST NOT receive Jan 5 dividend.
+    sell_ex_minus_1 = """
+import polars as pl
+def generate_signals(df, params):
+    n = df.height
+    sig = [0] * n
+    if n > 0:
+        sig[0] = 1
+    if n > 3:
+        sig[3] = -1
+    return df.select(pl.col("ts"), pl.Series("signal", sig, dtype=pl.Int8))
+"""
+    res_sell_pre, _ = run_nautilus_backtest_df(
+        bars, {**payload, "source_code": sell_ex_minus_1}, dividends=dividends
+    )
+    assert Decimal(str(res_sell_pre.metrics.final_equity)) == Decimal("10000")
+
+    # Configured equity taker_fee_bps must be charged (never silently zeroed).
+    res_fee, _ = run_nautilus_backtest_df(
+        bars, {**payload, "taker_fee_bps": "10", "source_code": _BUY_AND_HOLD}
+    )
+    assert res_fee.state.fills[0].fee > Decimal("0")

@@ -74,10 +74,12 @@ def _build_strategy(
         else Decimal(strip_decimal_zeros(str(payload["step_size"])))
     )
     min_notional = Decimal(str(payload["min_notional"]))
-    taker_fee_rate = (
-        Decimal("0")
-        if is_equity_venue(str(payload["venue"]))
-        else Decimal(str(payload.get("taker_fee_bps", "10"))) / Decimal("10000")
+    taker_fee_rate = Decimal(
+        str(payload.get("taker_fee_bps", "0" if is_equity_venue(str(payload["venue"])) else "10"))
+    ) / Decimal("10000")
+    mult_raw = getattr(instrument, "multiplier", Decimal("1"))
+    multiplier = (
+        mult_raw.as_decimal() if hasattr(mult_raw, "as_decimal") else Decimal(str(mult_raw))
     )
 
     common_kwargs: dict[str, Any] = {
@@ -90,6 +92,7 @@ def _build_strategy(
         "min_notional": min_notional,
         "taker_fee_rate": taker_fee_rate,
         "leverage": leverage,
+        "multiplier": multiplier,
         "params": params,
     }
 

@@ -130,7 +130,7 @@ class DividendModule(SimulationModule):  # type: ignore[misc]
             return
         if data.bar_type.instrument_id != self._instrument_id:
             return
-        ts_now = int(data.ts_init)
+        ts_now = int(data.ts_event)
         while self._idx < len(self._schedule) and ts_now >= self._schedule[self._idx].ts_ns:
             event = self._schedule[self._idx]
             self._idx += 1

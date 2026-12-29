@@ -13,6 +13,7 @@ from nautilus_trader.model.objects import Currency, Money, Price, Quantity
 
 from nt_engine.venues import (
     assert_phase1_venue_supported,
+    assert_yahoo_equity_asset_class,
     base_asset_for_payload,
     is_equity_venue,
     is_futures_venue,
@@ -150,6 +151,7 @@ def build_equity(
     price_inc = Price.from_str(strip_decimal_zeros(inst.tick_size))
     lot_dec = Decimal(strip_decimal_zeros(inst.step_size))
     lot_int = max(1, int(lot_dec)) if lot_dec >= 1 else 1
+    taker_fee = Decimal(str(inst.taker_fee_bps)) / Decimal("10000")
     return Equity(
         instrument_id=instrument_id,
         raw_symbol=Symbol(inst.venue_symbol.upper()),
@@ -157,6 +159,8 @@ def build_equity(
         price_precision=price_inc.precision,
         price_increment=price_inc,
         lot_size=Quantity.from_int(lot_int),
+        maker_fee=taker_fee,
+        taker_fee=taker_fee,
         ts_event=ts_ns,
         ts_init=ts_ns,
         info={"display_symbol": inst.display_symbol},
@@ -172,6 +176,7 @@ def build_instrument_from_payload(
     """Build a Nautilus instrument from a worker job payload."""
     venue = str(payload["venue"])
     assert_phase1_venue_supported(venue)
+    assert_yahoo_equity_asset_class(venue, payload.get("asset_class"))
     spec = SimpleInstrumentSpec(
         venue=venue,
         venue_symbol=str(payload["venue_symbol"]),
@@ -181,7 +186,9 @@ def build_instrument_from_payload(
         tick_size=Decimal(str(payload["tick_size"])),
         step_size=Decimal(str(payload["step_size"])),
         min_notional=Decimal(str(payload["min_notional"])),
-        taker_fee_bps=Decimal(str(payload.get("taker_fee_bps", "10"))),
+        taker_fee_bps=Decimal(
+            str(payload.get("taker_fee_bps", "0" if is_equity_venue(venue) else "10"))
+        ),
     )
     if is_futures_venue(venue):
         return build_crypto_perpetual(spec, margin_maint=margin_maint, ts_ns=ts_ns)
