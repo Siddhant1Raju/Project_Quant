@@ -1,0 +1,164 @@
+"""Instrument construction from Project Quant DB rows or worker job payloads."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from decimal import Decimal
+from typing import Any, Protocol
+
+from nautilus_trader.model.identifiers import InstrumentId, Symbol
+from nautilus_trader.model.instruments import CryptoPerpetual, CurrencyPair
+from nautilus_trader.model.objects import Currency, Money, Price, Quantity
+
+from nt_engine.venues import (
+    assert_phase1_venue_supported,
+    base_asset_for_payload,
+    is_futures_venue,
+    quote_currency_for_payload,
+    venue_to_nt,
+)
+
+
+class InstrumentRowLike(Protocol):
+    """Minimal subset of ORM Instrument columns needed to construct Nautilus instruments."""
+
+    @property
+    def venue(self) -> str: ...
+    @property
+    def venue_symbol(self) -> str: ...
+    @property
+    def display_symbol(self) -> str: ...
+    @property
+    def base_asset(self) -> str: ...
+    @property
+    def quote_asset(self) -> str: ...
+    @property
+    def tick_size(self) -> Decimal: ...
+    @property
+    def step_size(self) -> Decimal: ...
+    @property
+    def min_notional(self) -> Decimal: ...
+    @property
+    def taker_fee_bps(self) -> Decimal: ...
+
+
+@dataclass(frozen=True)
+class SimpleInstrumentSpec:
+    """Lightweight DTO satisfying InstrumentRowLike for payload-based runs."""
+
+    venue: str
+    venue_symbol: str
+    display_symbol: str
+    base_asset: str
+    quote_asset: str
+    tick_size: Decimal
+    step_size: Decimal
+    min_notional: Decimal
+    taker_fee_bps: Decimal
+
+
+def strip_decimal_zeros(raw: str | Decimal) -> str:
+    """Normalize Postgres Numeric(20,10) strings so trailing zeros don't inflate precision."""
+    dec = raw if isinstance(raw, Decimal) else Decimal(str(raw))
+    if dec == 0:
+        return "0"
+    return format(dec.normalize(), "f")
+
+
+def make_instrument_id(venue: str, venue_symbol: str) -> InstrumentId:
+    """Build the canonical Nautilus InstrumentId for a repo venue + venue_symbol."""
+    nt_venue = venue_to_nt(venue)
+    sym = venue_symbol.strip().upper()
+    if is_futures_venue(venue) and not sym.endswith("-PERP"):
+        return InstrumentId.from_str(f"{sym}-PERP.{nt_venue}")
+    return InstrumentId.from_str(f"{sym}.{nt_venue}")
+
+
+def build_crypto_perpetual(
+    inst: InstrumentRowLike,
+    *,
+    margin_maint: Decimal = Decimal("0.005"),
+    ts_ns: int = 0,
+) -> CryptoPerpetual:
+    """Construct a linear USDT-margined CryptoPerpetual from an instrument spec."""
+    instrument_id = make_instrument_id(inst.venue, inst.venue_symbol)
+    taker_fee = Decimal(str(inst.taker_fee_bps)) / Decimal("10000")
+    price_inc = Price.from_str(strip_decimal_zeros(inst.tick_size))
+    size_inc = Quantity.from_str(strip_decimal_zeros(inst.step_size))
+    quote_ccy = Currency.from_str(inst.quote_asset.upper())
+    return CryptoPerpetual(
+        instrument_id=instrument_id,
+        raw_symbol=Symbol(inst.venue_symbol.upper()),
+        base_currency=Currency.from_str(inst.base_asset.upper()),
+        quote_currency=quote_ccy,
+        settlement_currency=quote_ccy,
+        is_inverse=False,
+        price_precision=price_inc.precision,
+        size_precision=size_inc.precision,
+        price_increment=price_inc,
+        size_increment=size_inc,
+        ts_event=ts_ns,
+        ts_init=ts_ns,
+        multiplier=Quantity.from_int(1),
+        min_notional=Money(Decimal(str(inst.min_notional)), quote_ccy),
+        margin_init=Decimal("1"),
+        margin_maint=margin_maint,
+        maker_fee=taker_fee,
+        taker_fee=taker_fee,
+        info={"display_symbol": inst.display_symbol},
+    )
+
+
+def build_crypto_spot(
+    inst: InstrumentRowLike,
+    *,
+    ts_ns: int = 0,
+) -> CurrencyPair:
+    """Construct a spot CurrencyPair from an instrument spec."""
+    instrument_id = make_instrument_id(inst.venue, inst.venue_symbol)
+    taker_fee = Decimal(str(inst.taker_fee_bps)) / Decimal("10000")
+    price_inc = Price.from_str(strip_decimal_zeros(inst.tick_size))
+    size_inc = Quantity.from_str(strip_decimal_zeros(inst.step_size))
+    quote_ccy = Currency.from_str(inst.quote_asset.upper())
+    return CurrencyPair(
+        instrument_id=instrument_id,
+        raw_symbol=Symbol(inst.venue_symbol.upper()),
+        base_currency=Currency.from_str(inst.base_asset.upper()),
+        quote_currency=quote_ccy,
+        price_precision=price_inc.precision,
+        size_precision=size_inc.precision,
+        price_increment=price_inc,
+        size_increment=size_inc,
+        ts_event=ts_ns,
+        ts_init=ts_ns,
+        min_notional=Money(Decimal(str(inst.min_notional)), quote_ccy),
+        maker_fee=taker_fee,
+        taker_fee=taker_fee,
+        info={"display_symbol": inst.display_symbol},
+    )
+
+
+def build_instrument_from_payload(
+    payload: Mapping[str, Any],
+    *,
+    margin_maint: Decimal = Decimal("0.005"),
+    ts_ns: int = 0,
+) -> CryptoPerpetual | CurrencyPair:
+    """Build a Phase 1 Nautilus instrument from a worker job payload."""
+    venue = str(payload["venue"])
+    assert_phase1_venue_supported(venue)
+    spec = SimpleInstrumentSpec(
+        venue=venue,
+        venue_symbol=str(payload["venue_symbol"]),
+        display_symbol=str(payload.get("display_symbol") or payload["venue_symbol"]),
+        base_asset=base_asset_for_payload(payload),
+        quote_asset=quote_currency_for_payload(payload),
+        tick_size=Decimal(str(payload["tick_size"])),
+        step_size=Decimal(str(payload["step_size"])),
+        min_notional=Decimal(str(payload["min_notional"])),
+        taker_fee_bps=Decimal(str(payload.get("taker_fee_bps", "10"))),
+    )
+    if is_futures_venue(venue):
+        return build_crypto_perpetual(spec, margin_maint=margin_maint, ts_ns=ts_ns)
+    return build_crypto_spot(spec, ts_ns=ts_ns)

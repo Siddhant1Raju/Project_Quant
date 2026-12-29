@@ -22,7 +22,7 @@ Use this index to jump straight to the dedicated documentation and exact source 
 | **Engineering Conventions & Runbook** | [docs/CONVENTIONS.md](./CONVENTIONS.md) | Technology stack, coding style, 300-line limit | Test commands (`npm test`), build, and typecheck |
 | **Testing Rules (post-change)** | [docs/testing/TESTING.md](./testing/TESTING.md) | Two-layer gate, scoped test matrix, blast-radius lock, definition of done | `npm run verify`, `npm run test:e2e`, `scripts/scope_check.mjs` |
 | **Feature Map & Ownership** | [docs/testing/FEATURE_MAP.md](./testing/FEATURE_MAP.md) | Subsystem owner directories, covering tests, regression watchpoints | `scripts/scope_check.mjs`, feature docs |
-| **Backend Engine, API, Worker & Data Lake** | [docs/DATA_LAYER.md](./DATA_LAYER.md), [docs/TRADING_ENGINE.md](./TRADING_ENGINE.md) | Parquet lake, `FillCore`, Backtester, `quant_sdk`, Postgres + Fenced Worker + FastAPI, `PaperBroker`, Monte Carlo / Efficient Frontier, USDⓈ-M Futures, Risk Guard, Live Binance, Windows `mt5_bridge/`, Multi-Asset/Yahoo failover & loopback MCP (`/mcp`) | `backend/src/{quant_engine,quant_sdk,api,worker,brokers}/`, `mt5_bridge/`, `database/` |
+| **Backend Engine, API, Worker & Data Lake** | [docs/DATA_LAYER.md](./DATA_LAYER.md), [docs/TRADING_ENGINE.md](./TRADING_ENGINE.md) | Parquet lake, `FillCore`, Backtester, `nt_engine` (NautilusTrader 1.231.0 runner behind `engine` flag), `quant_sdk`, Postgres + Fenced Worker + FastAPI, `PaperBroker`, Monte Carlo / Efficient Frontier, USDⓈ-M Futures, Risk Guard, Live Binance, Windows `mt5_bridge/`, Multi-Asset/Yahoo failover & loopback MCP (`/mcp`) | `backend/src/{quant_engine,nt_engine,quant_sdk,api,worker,brokers}/`, `mt5_bridge/`, `database/` |
 
 ---
 

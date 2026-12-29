@@ -81,6 +81,7 @@ class FillRecord:
     position_qty_after: Decimal
     avg_entry_after: Decimal | None
     cash_after: Decimal
+    is_close: bool = False
 
 
 @dataclass(frozen=True)

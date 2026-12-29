@@ -9,8 +9,8 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+from nt_engine.result import BacktestResultLike
 from quant_engine import ENGINE_VERSION
-from quant_engine.backtest.engine import BacktestResult
 from quant_engine.data.contracts import CLEANER_VERSION
 
 SDK_VERSION = "0.1.0"
@@ -32,7 +32,7 @@ def _atomic_write_text(path: Path, text: str) -> None:
 
 def save_backtest_artifacts(
     data_dir: Path,
-    result: BacktestResult,
+    result: BacktestResultLike,
     *,
     strategy_source: str,
     metadata: dict[str, Any],
@@ -90,6 +90,7 @@ def save_backtest_artifacts(
             "position_qty_after": str(f.position_qty_after),
             "avg_entry_after": str(f.avg_entry_after) if f.avg_entry_after is not None else None,
             "cash_after": str(f.cash_after),
+            "is_close": f.is_close,
         }
         for f in result.state.fills
     ]

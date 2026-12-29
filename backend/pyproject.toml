@@ -13,6 +13,7 @@ dependencies = [
   "duckdb>=1.1.0",
   "fastapi>=0.115.0",
   "httpx>=0.27.0",
+  "nautilus_trader==1.231.0",
   "numba>=0.60.0",
   "numpy>=2.0.0",
   "polars>=1.14.0",
@@ -35,7 +36,7 @@ dev = [
 quant = "quant_engine.cli:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/quant_engine", "src/quant_sdk", "src/api", "src/worker", "src/brokers"]
+packages = ["src/quant_engine", "src/quant_sdk", "src/nt_engine", "src/api", "src/worker", "src/brokers"]
 
 [tool.ruff]
 target-version = "py312"
@@ -49,7 +50,7 @@ select = ["E", "F", "I", "UP", "B"]
 python_version = "3.12"
 strict = true
 mypy_path = ["src", ".."]
-packages = ["quant_engine", "quant_sdk", "api", "worker", "brokers", "mt5_bridge"]
+packages = ["quant_engine", "quant_sdk", "nt_engine", "api", "worker", "brokers", "mt5_bridge"]
 warn_unused_configs = true
 
 [[tool.mypy.overrides]]
@@ -57,7 +58,7 @@ module = "tests.*"
 disallow_untyped_defs = false
 
 [[tool.mypy.overrides]]
-module = ["numba", "numba.*", "scipy", "scipy.*"]
+module = ["numba", "numba.*", "scipy", "scipy.*", "nautilus_trader", "nautilus_trader.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

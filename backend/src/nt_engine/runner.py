@@ -1,0 +1,210 @@
+"""NautilusTrader low-level BacktestEngine runner for Project Quant."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import polars as pl
+from nautilus_trader.backtest.config import BacktestEngineConfig
+from nautilus_trader.backtest.engine import BacktestEngine
+from nautilus_trader.backtest.models import LeveragedMarginModel, MakerTakerFeeModel
+from nautilus_trader.config import (
+    DataEngineConfig,
+    ExecEngineConfig,
+    LoggingConfig,
+    RiskEngineConfig,
+)
+from nautilus_trader.model.enums import AccountType, BookType, OmsType
+from nautilus_trader.model.identifiers import TraderId, Venue
+from nautilus_trader.model.objects import Currency, Money
+
+from nt_engine.bars import df_to_nautilus_bars_for_interval
+from nt_engine.instruments import build_instrument_from_payload, strip_decimal_zeros
+from nt_engine.result import BacktestResult, FillHolder
+from nt_engine.strategies import BUILTIN_STRATEGY_REGISTRY
+from nt_engine.strategies.base import QuantBaseStrategy
+from nt_engine.strategies.signal_replay import SignalReplayConfig, SignalReplayStrategy
+from nt_engine.venues import (
+    assert_phase1_venue_supported,
+    is_futures_venue,
+    quote_currency_for_payload,
+    venue_to_nt,
+)
+from quant_engine.backtest.causality import verify_vectorized_prefix_canary
+from quant_engine.backtest.universe import assert_symbol_in_universe_at_start
+from quant_engine.data import load_candles
+from quant_engine.metrics import compute_metrics
+from quant_sdk.safety import validate_strategy_ast
+
+
+def _signals_df_to_map(sig_df: pl.DataFrame) -> dict[int, dict[str, Any]]:
+    if sig_df.is_empty():
+        return {}
+    ts_ns = sig_df.get_column("ts").dt.epoch("ns").to_list()
+    return {int(ts_ns[i]): dict(row) for i, row in enumerate(sig_df.iter_rows(named=True))}
+
+
+def _build_strategy(
+    payload: dict[str, Any],
+    df: pl.DataFrame,
+    *,
+    venue: Venue,
+    instrument: Any,
+    bar_type: Any,
+    quote_currency: str,
+    params: dict[str, Any],
+) -> QuantBaseStrategy:
+    script_id = str(payload["script_id"])
+    size_inc = Decimal(strip_decimal_zeros(str(payload["step_size"])))
+    min_notional = Decimal(str(payload["min_notional"]))
+    taker_fee_rate = Decimal(str(payload.get("taker_fee_bps", "10"))) / Decimal("10000")
+
+    common_kwargs: dict[str, Any] = {
+        "venue": venue,
+        "instrument_id": instrument.id,
+        "bar_type": bar_type,
+        "quote_currency": quote_currency,
+        "size_precision": instrument.size_precision,
+        "size_increment": size_inc,
+        "min_notional": min_notional,
+        "taker_fee_rate": taker_fee_rate,
+        "params": params,
+    }
+
+    if script_id in BUILTIN_STRATEGY_REGISTRY:
+        strat_cls, cfg_cls = BUILTIN_STRATEGY_REGISTRY[script_id]
+        return strat_cls(cfg_cls(), **common_kwargs)
+
+    # Custom user script: strictly AST-validated + prefix-canary checked, backtest-only replay.
+    source_code = str(payload["source_code"])
+    validate_strategy_ast(source_code)
+    namespace: dict[str, Any] = {}
+    exec(compile(source_code, f"{script_id}.py", "exec"), namespace)  # noqa: S102
+    gen_fn = namespace.get("generate_signals")
+    if not callable(gen_fn):
+        raise ValueError(f"Script '{script_id}' has no callable generate_signals(df, params)")
+    if df.height >= 25:
+        verify_vectorized_prefix_canary(df, gen_fn, params=params)
+    sig_df = gen_fn(df, params)
+    return SignalReplayStrategy(
+        SignalReplayConfig(),
+        signal_map=_signals_df_to_map(sig_df),
+        price_precision=instrument.price_precision,
+        **common_kwargs,
+    )
+
+
+def run_nautilus_backtest_df(
+    df: pl.DataFrame,
+    payload: dict[str, Any],
+) -> tuple[BacktestResult, QuantBaseStrategy]:
+    """Run a Nautilus BacktestEngine backtest on an already-loaded Polars candle DataFrame."""
+    if df.is_empty():
+        raise ValueError("Cannot run Nautilus backtest on empty candle DataFrame")
+
+    run_id = str(payload["run_id"])
+    venue_str = str(payload["venue"])
+    assert_phase1_venue_supported(venue_str)
+    is_futures = is_futures_venue(venue_str)
+    params = dict(payload.get("params", {}))
+    initial_cash = Decimal(str(payload.get("initial_cash", "10000")))
+    quote_code = quote_currency_for_payload(payload)
+    quote_ccy = Currency.from_str(quote_code)
+    venue = Venue(venue_to_nt(venue_str))
+
+    engine = BacktestEngine(
+        BacktestEngineConfig(
+            trader_id=TraderId("BACKTESTER-001"),
+            logging=LoggingConfig(log_level="ERROR"),
+            data_engine=DataEngineConfig(),
+            risk_engine=RiskEngineConfig(bypass=True),
+            exec_engine=ExecEngineConfig(),
+            run_analysis=False,
+        )
+    )
+    try:
+        # 1. add_venue MUST precede add_instrument.
+        #    Spot CurrencyPair requires multi-currency CASH (base_currency=None).
+        engine.add_venue(
+            venue=venue,
+            oms_type=OmsType.NETTING,
+            account_type=AccountType.MARGIN if is_futures else AccountType.CASH,
+            starting_balances=[Money(initial_cash, quote_ccy)],
+            base_currency=quote_ccy if is_futures else None,
+            default_leverage=Decimal(str(params.get("leverage", 5))) if is_futures else None,
+            margin_model=LeveragedMarginModel() if is_futures else None,
+            fee_model=MakerTakerFeeModel(),
+            book_type=BookType.L1_MBP,
+            bar_execution=True,
+            bar_adaptive_high_low_ordering=False,
+        )
+        # 2. Instrument + bars at exact instrument precisions.
+        instrument = build_instrument_from_payload(payload)
+        engine.add_instrument(instrument)
+        bar_type, bars = df_to_nautilus_bars_for_interval(
+            df,
+            instrument.id,
+            str(payload["interval"]),
+            instrument.price_precision,
+            instrument.size_precision,
+        )
+        engine.add_data(bars)
+
+        # 3. Strategy + run.
+        strategy = _build_strategy(
+            payload,
+            df,
+            venue=venue,
+            instrument=instrument,
+            bar_type=bar_type,
+            quote_currency=quote_code,
+            params=params,
+        )
+        engine.add_strategy(strategy)
+        engine.run()
+
+        fills = strategy.captured_fills
+        metrics, equity_curve = compute_metrics(strategy.recorded_points, fills, initial_cash)
+        return (
+            BacktestResult(
+                run_id=run_id,
+                state=FillHolder(fills=fills),
+                metrics=metrics,
+                equity_curve=equity_curve,
+            ),
+            strategy,
+        )
+    finally:
+        engine.dispose()
+
+
+def run_nautilus_backtest(payload: dict[str, Any]) -> BacktestResult:
+    """Load local Parquet candles and execute a NautilusTrader backtest for a worker payload."""
+    data_dir = Path(str(payload["data_dir"]))
+    venue = str(payload["venue"])
+    venue_symbol = str(payload["venue_symbol"])
+    interval = str(payload["interval"])
+    start_ts = datetime.fromisoformat(str(payload["start_ts"])).astimezone(UTC)
+    end_ts = datetime.fromisoformat(str(payload["end_ts"])).astimezone(UTC)
+
+    df = load_candles(
+        data_dir,
+        venue_symbol,
+        interval=interval,
+        venue=venue,
+        start_ts=start_ts,
+        end_ts=end_ts,
+    )
+    if df.is_empty():
+        raise ValueError(
+            f"No local candles for {venue}:{venue_symbol} {interval} "
+            f"in {start_ts.date()}..{end_ts.date()} — download data first"
+        )
+    if payload.get("enforce_universe", True):
+        assert_symbol_in_universe_at_start(data_dir, venue_symbol, start_ts, venue=venue)
+
+    result, _strategy = run_nautilus_backtest_df(df, payload)
+    return result

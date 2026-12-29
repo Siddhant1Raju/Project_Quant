@@ -30,6 +30,9 @@ from quant_engine.db.models import BacktestRunRow, PythonScriptRow, UniverseSnap
 router = APIRouter(prefix="/api", tags=["backtests"])
 
 
+VALID_ENGINES = frozenset({"legacy", "nautilus"})
+
+
 class CreateBacktestRequest(BaseModel):
     """Client submission payload (never supplies hashes, venue, or fee model)."""
 
@@ -41,6 +44,7 @@ class CreateBacktestRequest(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
     seed: int | None = None
     venue: str | None = None
+    engine: str = "legacy"
 
 
 def _session_factory(request: Request) -> sessionmaker[Session]:
@@ -57,6 +61,7 @@ def _run_to_dict(row: BacktestRunRow) -> dict[str, Any]:
     return {
         "run_id": row.id,
         "job_type": row.job_type,
+        "engine": row.engine,
         "status": row.status,
         "attempts": row.attempts,
         "cancel_requested": row.cancel_requested,
@@ -128,6 +133,8 @@ def list_backtests(request: Request) -> list[dict[str, Any]]:
 
 @router.post("/backtests", status_code=status.HTTP_202_ACCEPTED)
 def submit_backtest(body: CreateBacktestRequest, request: Request) -> dict[str, Any]:
+    if body.engine not in VALID_ENGINES:
+        raise HTTPException(status_code=400, detail=f"Invalid engine '{body.engine}'")
     try:
         tf = validate_timeframe(body.interval)
     except ValueError as exc:
@@ -203,6 +210,7 @@ def submit_backtest(body: CreateBacktestRequest, request: Request) -> dict[str, 
         row = BacktestRunRow(
             id=run_id,
             job_type="backtest",
+            engine=body.engine,
             status="queued",
             attempts=0,
             cancel_requested=False,

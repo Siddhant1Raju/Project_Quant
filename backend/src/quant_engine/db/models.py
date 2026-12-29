@@ -42,6 +42,7 @@ __all__ = [
     "Instrument",
     "LedgerEntryRow",
     "LiveOrderReconciliationRow",
+    "LiveStrategyRunRow",
     "OrderRow",
     "PositionRow",
     "PythonScriptRow",
@@ -183,6 +184,7 @@ class BacktestRunRow(Base):
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     job_type: Mapped[str] = mapped_column(String(32), default="backtest", index=True)
+    engine: Mapped[str] = mapped_column(String(16), default="legacy", server_default="legacy")
     status: Mapped[str] = mapped_column(String(16), default="queued", index=True)
     claimed_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
     claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -216,3 +218,26 @@ class BacktestRunRow(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class LiveStrategyRunRow(Base):
+    """Lifecycle record for a NautilusTrader live strategy subprocess."""
+
+    __tablename__ = "live_strategy_runs"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id"), index=True)
+    script_id: Mapped[str] = mapped_column(ForeignKey("python_scripts.id"), index=True)
+    strategy_class: Mapped[str] = mapped_column(String(128))
+    venue: Mapped[str] = mapped_column(String(32))
+    venue_symbol: Mapped[str] = mapped_column(String(32))
+    params_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(16), default="starting", index=True)
+    node_instance_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    stopped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now
+    )

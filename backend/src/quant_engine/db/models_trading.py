@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import DateTime, ForeignKey, Numeric, String, Text
+from sqlalchemy import DateTime, ForeignKey, Index, Numeric, String, Text, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from quant_engine.db.models_base import Base, utc_now
@@ -49,6 +49,16 @@ class OrderRow(Base):
     """Persisted order lifecycle record."""
 
     __tablename__ = "orders"
+    __table_args__ = (
+        Index(
+            "uq_orders_account_client_order",
+            "account_id",
+            "client_order_id",
+            unique=True,
+            postgresql_where=text("client_order_id IS NOT NULL"),
+            sqlite_where=text("client_order_id IS NOT NULL"),
+        ),
+    )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id"), index=True)
@@ -73,11 +83,21 @@ class FillRow(Base):
     """Executed fill record."""
 
     __tablename__ = "fills"
+    __table_args__ = (
+        Index(
+            "uq_fills_exchange_trade",
+            "exchange_trade_id",
+            unique=True,
+            postgresql_where=text("exchange_trade_id IS NOT NULL"),
+            sqlite_where=text("exchange_trade_id IS NOT NULL"),
+        ),
+    )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     order_id: Mapped[str] = mapped_column(ForeignKey("orders.id"), index=True)
     account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id"), index=True)
     instrument_id: Mapped[str] = mapped_column(ForeignKey("instruments.id"), index=True)
+    exchange_trade_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     side: Mapped[str] = mapped_column(String(8))
     source: Mapped[str] = mapped_column(String(24))
     raw_price: Mapped[Decimal] = mapped_column(Numeric(24, 10))

@@ -95,12 +95,12 @@ def compute_metrics(
     max_dd = max((pt.drawdown_pct for pt in equity_curve), default=0.0)
     total_fees = float(sum((f.fee for f in fills), start=Decimal("0")))
 
-    sell_fills = [f for f in fills if f.side == "SELL"]
-    closed_trades = len(sell_fills)
-    # Net trade PnL on sell fills (realized gross PnL minus exit fee)
-    net_sells = [float(f.realized_pnl - f.fee) for f in sell_fills]
-    wins = [p for p in net_sells if p > 0.0]
-    losses = [-p for p in net_sells if p < 0.0]
+    closing_fills = [f for f in fills if f.is_close or f.realized_pnl != 0]
+    closed_trades = len(closing_fills)
+    # Net trade PnL on closing fills (realized gross PnL minus exit fee)
+    net_closes = [float(f.realized_pnl - f.fee) for f in closing_fills]
+    wins = [p for p in net_closes if p > 0.0]
+    losses = [-p for p in net_closes if p < 0.0]
     win_rate_pct = (len(wins) / closed_trades * 100.0) if closed_trades > 0 else 0.0
     gross_win = sum(wins)
     gross_loss = sum(losses)

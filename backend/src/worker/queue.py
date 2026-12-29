@@ -19,6 +19,7 @@ class ClaimedJob:
 
     run_id: str
     job_type: str
+    engine: str
     lease_token: str
     attempts: int
     script_id: str | None
@@ -70,6 +71,7 @@ def claim_next_job(
     return ClaimedJob(
         run_id=row.id,
         job_type=row.job_type,
+        engine=row.engine,
         lease_token=token,
         attempts=row.attempts,
         script_id=row.script_id,

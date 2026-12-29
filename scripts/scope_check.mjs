@@ -66,7 +66,7 @@ const SUBSYSTEMS = [
   {
     name: "Backend Engine & SDK",
     code: true,
-    match: /^backend\/src\/(quant_engine|quant_sdk)\//,
+    match: /^backend\/src\/(quant_engine|nt_engine|quant_sdk)\//,
   },
   {
     name: "Backend API, Worker & Brokers",

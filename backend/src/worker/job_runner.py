@@ -50,7 +50,35 @@ def _run_payload(payload: dict[str, Any]) -> dict[str, Any]:
     params = dict(payload.get("params", {}))
     initial_cash = Decimal(str(payload.get("initial_cash", "10000")))
 
-    validate_strategy_ast(source_code)
+    engine = str(payload.get("engine", "legacy"))
+    is_builtin = bool(payload.get("is_builtin", False))
+    metadata: dict[str, Any] = {
+        "script_id": script_id,
+        "mode": mode,
+        "venue": venue,
+        "venue_symbol": venue_symbol,
+        "interval": interval,
+        "start_ts": start_ts.isoformat(),
+        "end_ts": end_ts.isoformat(),
+        "params": params,
+        "initial_cash": str(initial_cash),
+        "engine": engine,
+    }
+
+    if engine == "nautilus":
+        import nautilus_trader
+
+        from nt_engine.runner import run_nautilus_backtest
+
+        nt_result = run_nautilus_backtest(payload)
+        metadata["nt_version"] = nautilus_trader.__version__
+        metadata["funding_model"] = "none"
+        metadata["liquidation_model"] = "none"
+        save_backtest_artifacts(data_dir, nt_result, strategy_source=source_code, metadata=metadata)
+        return {"metrics": asdict(nt_result.metrics)}
+
+    if not is_builtin:
+        validate_strategy_ast(source_code)
 
     df = load_candles(
         data_dir,
@@ -136,22 +164,7 @@ def _run_payload(payload: dict[str, Any]) -> dict[str, Any]:
             run_id=run_id,
         )
 
-    save_backtest_artifacts(
-        data_dir,
-        result,
-        strategy_source=source_code,
-        metadata={
-            "script_id": script_id,
-            "mode": mode,
-            "venue": venue,
-            "venue_symbol": venue_symbol,
-            "interval": interval,
-            "start_ts": start_ts.isoformat(),
-            "end_ts": end_ts.isoformat(),
-            "params": params,
-            "initial_cash": str(initial_cash),
-        },
-    )
+    save_backtest_artifacts(data_dir, result, strategy_source=source_code, metadata=metadata)
     return {"metrics": asdict(result.metrics)}
 
 

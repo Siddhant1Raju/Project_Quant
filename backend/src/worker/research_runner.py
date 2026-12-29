@@ -39,7 +39,7 @@ def run_research_payload(payload: dict[str, Any]) -> dict[str, Any]:
         trade_pnls = [
             float(t["realized_pnl"]) - float(t["fee"])
             for t in trades
-            if str(t.get("side", "")).upper() == "SELL"
+            if t.get("is_close") or ("is_close" not in t and float(t["realized_pnl"]) != 0)
         ]
         eq_vals = [float(pt["equity"]) for pt in eq_curve] if eq_curve else []
         period_returns = (
