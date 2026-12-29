@@ -71,6 +71,7 @@ def validate_live_order_list(
     display_symbol: str,
     reference_price: Decimal,
     signed_position_qty: Decimal,
+    multiplier: Decimal = Decimal("1"),
 ) -> None:
     """Validate the entry leg (or every non-reduce-only leg) of a Nautilus OrderList."""
     order_seq = list(orders)
@@ -95,6 +96,7 @@ def validate_live_order_list(
             qty=qty,
             reference_price=reference_price,
             signed_position_qty=signed_position_qty,
+            multiplier=multiplier,
         )
         checked += 1
     if checked == 0:
@@ -112,6 +114,7 @@ def attach_live_guards(
     venue_symbol: str,
     display_symbol: str,
     stop_file: Path,
+    multiplier: Decimal = Decimal("1"),
 ) -> None:
     """Wrap strategy submit/bar/fill hooks with RiskGuard, kill-switch & Postgres mirroring."""
     orig_on_bar = strategy.on_bar
@@ -135,6 +138,7 @@ def attach_live_guards(
             qty=qty,
             reference_price=last_close,
             signed_position_qty=strategy._signed_position_qty(),
+            multiplier=multiplier,
         )
         return orig_submit_order(order, *args, **kwargs)
 
@@ -148,6 +152,7 @@ def attach_live_guards(
             display_symbol=display_symbol,
             reference_price=last_close,
             signed_position_qty=strategy._signed_position_qty(),
+            multiplier=multiplier,
         )
         return orig_submit_order_list(order_list, *args, **kwargs)
 

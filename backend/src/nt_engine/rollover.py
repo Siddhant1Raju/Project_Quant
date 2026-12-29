@@ -70,11 +70,24 @@ def check_live_roll_alert(
     *,
     alert_days: int = 5,
 ) -> RollAlert | None:
-    """Return a RollAlert when ``contract_code`` is within ``alert_days`` of its roll date."""
+    """Return a RollAlert when ``contract_code`` is within ``alert_days`` of or past roll_date."""
+    target = contract_code.strip().upper()
     for entry in schedule:
-        if entry.contract_code != contract_code:
+        if entry.contract_code.strip().upper() != target:
             continue
         remaining = (entry.roll_date - as_of).days
+        if remaining <= 0:
+            return RollAlert(
+                contract_code=entry.contract_code,
+                roll_date=entry.roll_date,
+                days_remaining=remaining,
+                block_new_entries=True,
+                message=(
+                    f"Contract {entry.contract_code} is past roll date "
+                    f"{entry.roll_date.isoformat()} ({abs(remaining)}d overdue); "
+                    "new entries blocked (alert_only policy)"
+                ),
+            )
         if remaining <= alert_days:
             return RollAlert(
                 contract_code=entry.contract_code,
@@ -90,6 +103,17 @@ def check_live_roll_alert(
     return None
 
 
+def _normalize_utc_ts(df: pl.DataFrame, contract_code: str) -> pl.DataFrame:
+    dtype = df.schema.get("ts")
+    if not isinstance(dtype, pl.Datetime):
+        raise ValueError(f"Contract '{contract_code}' 'ts' column must be Datetime, got {dtype}")
+    if dtype.time_zone is None:
+        raise ValueError(f"Contract '{contract_code}' 'ts' column must be timezone-aware UTC")
+    if dtype.time_zone != "UTC":
+        return df.with_columns(pl.col("ts").dt.convert_time_zone("UTC"))
+    return df
+
+
 def _slice_segments(
     contracts: dict[str, pl.DataFrame],
     schedule: Sequence[ContractRollEntry],
@@ -97,26 +121,47 @@ def _slice_segments(
     ordered = _sorted_schedule(schedule)
     segments: list[tuple[ContractRollEntry, pl.DataFrame]] = []
     prev_roll_dt: datetime | None = None
-    for entry in ordered:
-        df = contracts.get(entry.contract_code)
-        if df is None or df.is_empty():
-            continue
+    last_idx = len(ordered) - 1
+    for idx, entry in enumerate(ordered):
         roll_dt = datetime(
             entry.roll_date.year, entry.roll_date.month, entry.roll_date.day, tzinfo=UTC
         )
-        seg = df.sort("ts")
-        if prev_roll_dt is not None:
-            seg = seg.filter(pl.col("ts") >= prev_roll_dt)
-        seg = seg.filter(pl.col("ts") < roll_dt)
-        if not seg.is_empty():
-            segments.append((entry, seg))
+        df = contracts.get(entry.contract_code)
+        if df is not None and not df.is_empty():
+            seg = _normalize_utc_ts(df, entry.contract_code).sort("ts")
+            if prev_roll_dt is not None:
+                seg = seg.filter(pl.col("ts") >= prev_roll_dt)
+            if idx < last_idx:
+                seg = seg.filter(pl.col("ts") < roll_dt)
+            if not seg.is_empty():
+                segments.append((entry, seg))
+        # Always advance prev_roll_dt so a missing contract never bleeds into the next window.
         prev_roll_dt = roll_dt
     return segments
+
+
+def _check_roll_gap(
+    prev_code: str,
+    next_code: str,
+    last_ts: datetime,
+    next_first_ts: datetime,
+    max_roll_gap: timedelta | None,
+) -> None:
+    if max_roll_gap is None:
+        return
+    gap = next_first_ts - last_ts
+    if gap > max_roll_gap:
+        raise ValueError(
+            f"Roll gap between {prev_code} ({last_ts.isoformat()}) and {next_code} "
+            f"({next_first_ts.isoformat()}) is {gap}, exceeding max_roll_gap={max_roll_gap}"
+        )
 
 
 def build_panama_adjusted_series(
     contracts: dict[str, pl.DataFrame],
     schedule: Sequence[ContractRollEntry],
+    *,
+    max_roll_gap: timedelta | None = timedelta(days=7),
 ) -> pl.DataFrame:
     """Build additive (Panama) back-adjusted continuous series for **signals only**.
 
@@ -130,8 +175,13 @@ def build_panama_adjusted_series(
     adjusted: list[pl.DataFrame] = []
     cum_offset = 0.0
     next_first_open: float | None = None
+    next_first_ts: datetime | None = None
+    next_code = ""
     for entry, seg in reversed(segments):
-        if next_first_open is not None:
+        if next_first_open is not None and next_first_ts is not None:
+            _check_roll_gap(
+                entry.contract_code, next_code, seg["ts"][-1], next_first_ts, max_roll_gap
+            )
             last_close = float(seg["close"][-1])
             cum_offset += next_first_open - last_close
         adj_seg = seg.with_columns(
@@ -143,12 +193,16 @@ def build_panama_adjusted_series(
         )
         adjusted.append(adj_seg)
         next_first_open = float(seg["open"][0])
+        next_first_ts = seg["ts"][0]
+        next_code = entry.contract_code
     return pl.concat(reversed(adjusted)).sort("ts")
 
 
 def build_ratio_adjusted_series(
     contracts: dict[str, pl.DataFrame],
     schedule: Sequence[ContractRollEntry],
+    *,
+    max_roll_gap: timedelta | None = timedelta(days=7),
 ) -> pl.DataFrame:
     """Build multiplicative (ratio) back-adjusted continuous series for **% returns/research**."""
     segments = _slice_segments(contracts, schedule)
@@ -158,11 +212,20 @@ def build_ratio_adjusted_series(
     adjusted: list[pl.DataFrame] = []
     cum_ratio = 1.0
     next_first_open: float | None = None
+    next_first_ts: datetime | None = None
+    next_code = ""
     for entry, seg in reversed(segments):
-        if next_first_open is not None:
+        if next_first_open is not None and next_first_ts is not None:
+            _check_roll_gap(
+                entry.contract_code, next_code, seg["ts"][-1], next_first_ts, max_roll_gap
+            )
             last_close = float(seg["close"][-1])
-            if last_close > 0.0:
-                cum_ratio *= next_first_open / last_close
+            if last_close <= 0.0 or next_first_open <= 0.0:
+                raise ValueError(
+                    f"Ratio adjustment requires positive prices across {entry.contract_code} "
+                    f"({last_close}) -> {next_code} ({next_first_open}); use Panama instead"
+                )
+            cum_ratio *= next_first_open / last_close
         adj_seg = seg.with_columns(
             (pl.col("open") * cum_ratio).alias("open"),
             (pl.col("high") * cum_ratio).alias("high"),
@@ -172,4 +235,6 @@ def build_ratio_adjusted_series(
         )
         adjusted.append(adj_seg)
         next_first_open = float(seg["open"][0])
+        next_first_ts = seg["ts"][0]
+        next_code = entry.contract_code
     return pl.concat(reversed(adjusted)).sort("ts")

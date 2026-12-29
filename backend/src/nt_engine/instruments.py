@@ -181,6 +181,8 @@ def build_futures_contract(
     expiration_ns: int,
     lot_size: int = 1,
     fee_bps: Decimal = Decimal("0"),
+    margin_init: Decimal = Decimal("0.05"),
+    margin_maint: Decimal = Decimal("0.025"),
     ts_ns: int = 0,
 ) -> FuturesContract:
     """Construct a concrete dated FuturesContract (FX or COMMODITY) for CME/COMEX/NYMEX."""
@@ -188,6 +190,18 @@ def build_futures_contract(
     ac_key = asset_class.strip().lower()
     if ac_key not in ac_map:
         raise ValueError(f"Unsupported FuturesContract asset_class '{asset_class}'")
+    if multiplier <= Decimal("0"):
+        raise ValueError(f"multiplier must be > 0, got {multiplier}")
+    if lot_size < 1:
+        raise ValueError(f"lot_size must be >= 1, got {lot_size}")
+    if activation_ns >= expiration_ns:
+        raise ValueError(
+            f"activation_ns ({activation_ns}) must be < expiration_ns ({expiration_ns})"
+        )
+    if margin_init <= Decimal("0") or margin_maint <= Decimal("0"):
+        raise ValueError("margin_init and margin_maint must be > 0 for FuturesContract")
+    if margin_maint > margin_init:
+        raise ValueError(f"margin_maint ({margin_maint}) must be <= margin_init ({margin_init})")
     code = contract_code.strip().upper()
     exch = exchange.strip().upper()
     price_inc = Price.from_str(strip_decimal_zeros(tick_size))
@@ -201,12 +215,15 @@ def build_futures_contract(
         price_precision=price_inc.precision,
         price_increment=price_inc,
         multiplier=mult_qty,
-        lot_size=Quantity.from_int(max(1, lot_size)),
+        lot_size=Quantity.from_int(lot_size),
         underlying=underlying.strip().upper(),
         activation_ns=activation_ns,
         expiration_ns=expiration_ns,
+        margin_init=margin_init,
+        margin_maint=margin_maint,
         maker_fee=fee_rate,
         taker_fee=fee_rate,
+        exchange=exch,
         ts_event=ts_ns,
         ts_init=ts_ns,
     )

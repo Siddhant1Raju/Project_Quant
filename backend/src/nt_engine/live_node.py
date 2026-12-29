@@ -96,6 +96,10 @@ def build_live_trading_node(
         venue_str, venue_sym, display_sym = run.venue, run.venue_symbol, inst.display_symbol
         quote_asset, step_size, min_notional = inst.quote_asset, inst.step_size, inst.min_notional
         taker_bps = inst.taker_fee_bps
+        raw_mult = (inst.extra_json or {}).get("multiplier", params.get("multiplier", "1"))
+        multiplier = Decimal(str(raw_mult))
+        if multiplier <= Decimal("0"):
+            raise RiskViolationError(f"Invalid contract multiplier ({multiplier})")
 
     env = _resolve_binance_env(params)
     nt_inst_id = make_instrument_id(venue_str, venue_sym)
@@ -155,6 +159,7 @@ def build_live_trading_node(
         leverage=Decimal(str(params.get("leverage", 5)))
         if venue_str == "binance_futures"
         else Decimal("1"),
+        multiplier=multiplier,
         params=params,
     )
     attach_live_guards(
@@ -167,6 +172,7 @@ def build_live_trading_node(
         venue_symbol=venue_sym,
         display_symbol=display_sym,
         stop_file=stop_file,
+        multiplier=multiplier,
     )
     node.trader.add_strategy(strategy)
     return node

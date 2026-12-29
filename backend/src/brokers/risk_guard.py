@@ -97,8 +97,11 @@ def compute_live_position_notional(
     account_id: str,
     venue_symbol: str,
     reference_price: Decimal,
+    multiplier: Decimal = Decimal("1"),
 ) -> Decimal:
     """Sum net executed live exposure across reconciled orders for (account_id, venue_symbol)."""
+    if multiplier <= Decimal("0"):
+        raise RiskViolationError(f"Invalid contract multiplier ({multiplier})")
     rows = (
         session.execute(
             select(LiveOrderReconciliationRow).where(
@@ -113,7 +116,7 @@ def compute_live_position_notional(
     net_qty = Decimal("0")
     for r in rows:
         net_qty += r.executed_qty if r.side == "BUY" else -r.executed_qty
-    return abs(net_qty) * reference_price
+    return abs(net_qty) * reference_price * multiplier
 
 
 def validate_pre_trade_risk(
@@ -130,7 +133,12 @@ def validate_pre_trade_risk(
     script_id: str | None = None,
     multiplier: Decimal = Decimal("1"),
 ) -> RiskGuardConfigRow:
-    """Validate pre-trade limits and trip kill-switch automatically on daily drawdown breach."""
+    """Validate pre-trade limits and trip kill-switch automatically on daily drawdown breach.
+
+    ``current_position_notional`` must already include the contract ``multiplier``.
+    """
+    if multiplier <= Decimal("0"):
+        raise RiskViolationError(f"Invalid contract multiplier ({multiplier})")
     cfg = get_or_create_risk_config(session, account_id)
     if cfg.kill_switch_active:
         raise RiskViolationError("Kill-switch is active; live order execution is halted")
