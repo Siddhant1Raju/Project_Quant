@@ -25,6 +25,7 @@ class BacktestResult:
     state: FillHolder
     metrics: BacktestMetrics
     equity_curve: list[EquityPoint]
+    funding_model: str = "none"
 
 
 class BacktestResultLike(Protocol):

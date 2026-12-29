@@ -72,7 +72,7 @@ def _run_payload(payload: dict[str, Any]) -> dict[str, Any]:
 
         nt_result = run_nautilus_backtest(payload)
         metadata["nt_version"] = nautilus_trader.__version__
-        metadata["funding_model"] = "none"
+        metadata["funding_model"] = nt_result.funding_model
         metadata["liquidation_model"] = "none"
         save_backtest_artifacts(data_dir, nt_result, strategy_source=source_code, metadata=metadata)
         return {"metrics": asdict(nt_result.metrics)}

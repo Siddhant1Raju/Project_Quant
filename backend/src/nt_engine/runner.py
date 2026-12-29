@@ -23,6 +23,7 @@ from nautilus_trader.model.identifiers import TraderId, Venue
 from nautilus_trader.model.objects import Currency, Money
 
 from nt_engine.bars import df_to_nautilus_bars_for_interval
+from nt_engine.funding import FundingModule, FundingModuleConfig, load_funding_schedule
 from nt_engine.instruments import build_instrument_from_payload, strip_decimal_zeros
 from nt_engine.result import BacktestResult, FillHolder
 from nt_engine.strategies import BUILTIN_STRATEGY_REGISTRY
@@ -37,6 +38,7 @@ from nt_engine.venues import (
 from quant_engine.backtest.causality import verify_vectorized_prefix_canary
 from quant_engine.backtest.universe import assert_symbol_in_universe_at_start
 from quant_engine.data import load_candles
+from quant_engine.data.futures_brackets import futures_symbol_dir
 from quant_engine.metrics import compute_metrics
 from quant_sdk.safety import validate_strategy_ast
 
@@ -107,6 +109,9 @@ def _build_strategy(
 def run_nautilus_backtest_df(
     df: pl.DataFrame,
     payload: dict[str, Any],
+    *,
+    funding_df: pl.DataFrame | None = None,
+    mark_df: pl.DataFrame | None = None,
 ) -> tuple[BacktestResult, QuantBaseStrategy]:
     """Run a Nautilus BacktestEngine backtest on an already-loaded Polars candle DataFrame."""
     if df.is_empty():
@@ -121,6 +126,28 @@ def run_nautilus_backtest_df(
     quote_code = quote_currency_for_payload(payload)
     quote_ccy = Currency.from_str(quote_code)
     venue = Venue(venue_to_nt(venue_str))
+    instrument = build_instrument_from_payload(payload)
+
+    modules: list[Any] = []
+    funding_model = "none"
+    if is_futures and funding_df is not None and not funding_df.is_empty():
+        ordered_ts = df.sort("ts").get_column("ts").dt.epoch("ns")
+        schedule = load_funding_schedule(
+            funding_df,
+            mark_df=mark_df,
+            start_ts_ns=int(ordered_ts[0]),
+            end_ts_ns=int(ordered_ts[-1]),
+        )
+        if schedule:
+            modules.append(
+                FundingModule(
+                    FundingModuleConfig(),
+                    instrument_id=instrument.id,
+                    quote_currency=quote_code,
+                    schedule=schedule,
+                )
+            )
+            funding_model = "simulation_module"
 
     engine = BacktestEngine(
         BacktestEngineConfig(
@@ -147,9 +174,9 @@ def run_nautilus_backtest_df(
             book_type=BookType.L1_MBP,
             bar_execution=True,
             bar_adaptive_high_low_ordering=False,
+            modules=modules or None,
         )
         # 2. Instrument + bars at exact instrument precisions.
-        instrument = build_instrument_from_payload(payload)
         engine.add_instrument(instrument)
         bar_type, bars = df_to_nautilus_bars_for_interval(
             df,
@@ -184,6 +211,7 @@ def run_nautilus_backtest_df(
                 state=FillHolder(fills=fills),
                 metrics=metrics,
                 equity_curve=equity_curve,
+                funding_model=funding_model,
             ),
             strategy,
         )
@@ -217,5 +245,18 @@ def run_nautilus_backtest(payload: dict[str, Any]) -> BacktestResult:
     if payload.get("enforce_universe", True):
         assert_symbol_in_universe_at_start(data_dir, venue_symbol, start_ts, venue=venue)
 
-    result, _strategy = run_nautilus_backtest_df(df, payload)
+    funding_df: pl.DataFrame | None = None
+    mark_df: pl.DataFrame | None = None
+    if is_futures_venue(venue):
+        fdir = futures_symbol_dir(data_dir, venue_symbol)
+        funding_path = fdir / "funding.parquet"
+        mark_path = fdir / "mark_candles.parquet"
+        if funding_path.exists():
+            funding_df = pl.read_parquet(funding_path)
+        if mark_path.exists():
+            mark_df = pl.read_parquet(mark_path)
+
+    result, _strategy = run_nautilus_backtest_df(
+        df, payload, funding_df=funding_df, mark_df=mark_df
+    )
     return result
