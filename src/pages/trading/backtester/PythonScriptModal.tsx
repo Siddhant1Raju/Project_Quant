@@ -63,7 +63,8 @@ export function PythonScriptModal({
   const [source, setSource] = useState(
     existing && !existing.is_builtin ? existing.source_code || STARTER_STRATEGY : STARTER_STRATEGY,
   );
-  const [viewingBuiltin, setViewingBuiltin] = useState(false);
+  const [viewedBuiltinId, setViewedBuiltinId] = useState<string | null>(null);
+  const viewingBuiltin = viewedBuiltinId !== null;
   const [astErrors, setAstErrors] = useState<string[]>([]);
   const [astOk, setAstOk] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -72,7 +73,7 @@ export function PythonScriptModal({
 
   const loadScript = (s: VettedScript) => {
     setEditingId(s.is_builtin ? null : s.id);
-    setViewingBuiltin(Boolean(s.is_builtin));
+    setViewedBuiltinId(s.is_builtin ? s.id : null);
     setName(s.is_builtin ? `${s.name} (Read-Only)` : s.name);
     setDescription(s.description);
     setSource(s.source_code || STARTER_STRATEGY);
@@ -146,7 +147,7 @@ export function PythonScriptModal({
             <Button
               key={s.id}
               size="sm"
-              variant={editingId === s.id ? "default" : "outline"}
+              variant={editingId === s.id || viewedBuiltinId === s.id ? "default" : "outline"}
               onClick={() => loadScript(s)}
               className="h-6 px-2 text-xs"
             >
@@ -158,7 +159,7 @@ export function PythonScriptModal({
             variant={editingId === null && !viewingBuiltin ? "secondary" : "outline"}
             onClick={() => {
               setEditingId(null);
-              setViewingBuiltin(false);
+              setViewedBuiltinId(null);
               setName("Custom Strategy");
               setDescription("User Spot strategy");
               setSource(STARTER_STRATEGY);

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import inspect
 import json
+import uuid
 from collections.abc import Sequence
 from dataclasses import asdict
 from datetime import UTC, datetime
@@ -135,9 +136,18 @@ def _cmd_query(args: argparse.Namespace) -> int:
     return 0
 
 
+def _infer_quote_asset(symbol: str) -> str:
+    for suffix in ("USDT", "USDC", "FDUSD", "BUSD", "BTC", "ETH", "USD"):
+        if symbol.endswith(suffix) and len(symbol) > len(suffix):
+            return suffix
+    return "USDT"
+
+
 def _cmd_backtest(args: argparse.Namespace) -> int:
     if args.strategy != "sma_crossover":
         raise ValueError(f"Unsupported built-in strategy '{args.strategy}'")
+    if args.mode != "on_bar":
+        raise ValueError(f"Unsupported --mode '{args.mode}' (event-driven 'on_bar' only)")
 
     data_dir = Path(args.data_dir)
     sym = validate_venue_symbol(args.symbol)
@@ -172,7 +182,7 @@ def _cmd_backtest(args: argparse.Namespace) -> int:
     strategy_source = Path(strategy_file).read_text(encoding="utf-8")
 
     initial_cash = Decimal(args.initial_cash)
-    run_id = datetime.now(tz=UTC).strftime("cli-%Y%m%d%H%M%S")
+    run_id = f"cli-{datetime.now(tz=UTC).strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:8]}"
     payload: dict[str, Any] = {
         "run_id": run_id,
         "script_id": args.strategy,
@@ -180,7 +190,7 @@ def _cmd_backtest(args: argparse.Namespace) -> int:
         "venue": VENUE_BINANCE_SPOT,
         "venue_symbol": sym,
         "display_symbol": sym,
-        "quote_asset": "USDT",
+        "quote_asset": _infer_quote_asset(sym),
         "interval": args.interval,
         "tick_size": args.tick_size,
         "step_size": args.step_size,

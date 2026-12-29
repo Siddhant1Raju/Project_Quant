@@ -299,8 +299,6 @@ def test_worker_job_runner_never_falls_back_to_live_rest(
 ) -> None:
     from worker.job_runner import _run_payload
 
-    monkeypatch.setattr("nt_engine.runner.validate_strategy_ast", lambda _code: None)
-
     def _boom(*_a: object, **_k: object) -> None:
         raise AssertionError("live REST fallback must never be called by backtests")
 

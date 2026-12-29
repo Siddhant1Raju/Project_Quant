@@ -72,6 +72,7 @@ def submit_monte_carlo(body: MonteCarloRequest, request: Request) -> dict[str, A
         row = BacktestRunRow(
             id=run_id,
             job_type="monte_carlo",
+            engine="nautilus",
             status="queued",
             attempts=0,
             cancel_requested=False,
@@ -133,6 +134,7 @@ def submit_efficient_frontier(body: EfficientFrontierRequest, request: Request) 
         row = BacktestRunRow(
             id=run_id,
             job_type="efficient_frontier",
+            engine="nautilus",
             status="queued",
             attempts=0,
             cancel_requested=False,

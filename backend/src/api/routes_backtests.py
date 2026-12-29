@@ -24,7 +24,6 @@ from quant_engine.data import (
     load_data_manifest,
     validate_timeframe,
 )
-from quant_engine.data.futures_data import FuturesDataMissingError, assert_futures_prerequisites
 from quant_engine.db.models import BacktestRunRow, PythonScriptRow, UniverseSnapshotRow
 
 router = APIRouter(prefix="/api", tags=["backtests"])
@@ -171,11 +170,6 @@ def submit_backtest(body: CreateBacktestRequest, request: Request) -> dict[str, 
                 raise HTTPException(
                     status_code=400, detail=f"engine=nautilus unsupported venue '{venue}'"
                 )
-            if venue == "binance_futures" and body.engine != "nautilus":
-                try:
-                    assert_futures_prerequisites(data_dir, inst.venue_symbol)
-                except FuturesDataMissingError as exc:
-                    raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         # Backtests run strictly on downloaded local data — fail fast when coverage is missing.
         end_month = end_ts.strftime("%Y-%m")

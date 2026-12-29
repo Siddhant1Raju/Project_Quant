@@ -116,12 +116,13 @@ def seed_builtin_scripts(session: Session) -> int:
     source_code = Path(src_file).read_text(encoding="utf-8")
     source_hash = hashlib.sha256(source_code.encode("utf-8")).hexdigest()
     existing = session.get(PythonScriptRow, "sma_crossover")
+    builtin_desc = "Built-in NautilusTrader event-driven SMA crossover strategy."
     if existing is None:
         session.add(
             PythonScriptRow(
                 id="sma_crossover",
                 name="SMA Crossover",
-                description="Built-in NautilusTrader event-driven SMA crossover strategy.",
+                description=builtin_desc,
                 mode="on_bar",
                 source_code=source_code,
                 source_hash=source_hash,
@@ -130,10 +131,12 @@ def seed_builtin_scripts(session: Session) -> int:
         )
         session.flush()
         return 1
-    if existing.source_hash != source_hash:
+    if existing.source_hash != source_hash or existing.description != builtin_desc:
         existing.source_code = source_code
         existing.source_hash = source_hash
+        existing.description = builtin_desc
         session.flush()
+        return 1
     return 0
 
 

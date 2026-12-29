@@ -218,6 +218,7 @@ def test_scripts_and_backtest_artifacts_endpoints(
         session.add(
             BacktestRunRow(
                 id="bt-art-1",
+                engine="nautilus",
                 status="succeeded",
                 attempts=1,
                 cancel_requested=False,

@@ -84,7 +84,8 @@ def validate_script(body: ValidateScriptRequest, request: Request) -> dict[str, 
         factory = _session_factory(request)
         with factory() as session:
             row = session.get(PythonScriptRow, body.script_id)
-            if row is not None and row.is_builtin:
+            src_hash = hashlib.sha256(body.source_code.encode("utf-8")).hexdigest()
+            if row is not None and row.is_builtin and src_hash == row.source_hash:
                 return {"valid": True, "errors": [], "builtin": True}
     errors = _validate_strategy_source(body.source_code)
     return {"valid": len(errors) == 0, "errors": errors}

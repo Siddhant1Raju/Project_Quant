@@ -184,7 +184,7 @@ class BacktestRunRow(Base):
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     job_type: Mapped[str] = mapped_column(String(32), default="backtest", index=True)
-    engine: Mapped[str] = mapped_column(String(16), default="legacy", server_default="legacy")
+    engine: Mapped[str] = mapped_column(String(16), default="nautilus", server_default="nautilus")
     status: Mapped[str] = mapped_column(String(16), default="queued", index=True)
     claimed_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
     claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
