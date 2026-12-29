@@ -10,6 +10,7 @@ from pathlib import Path
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
+from nt_engine.strategies import sma_crossover
 from quant_engine.data import VENUE_BINANCE_SPOT, load_data_manifest, load_universe_snapshots
 from quant_engine.db.models import (
     DataManifestRow,
@@ -17,7 +18,6 @@ from quant_engine.db.models import (
     PythonScriptRow,
     UniverseSnapshotRow,
 )
-from quant_sdk.strategies import sma_crossover
 
 DEFAULT_SPOT_INSTRUMENTS: tuple[dict[str, str], ...] = (
     {
@@ -121,7 +121,7 @@ def seed_builtin_scripts(session: Session) -> int:
             PythonScriptRow(
                 id="sma_crossover",
                 name="SMA Crossover",
-                description="Causal dual-mode Spot long-only SMA crossover strategy.",
+                description="Built-in NautilusTrader event-driven SMA crossover strategy.",
                 mode="on_bar",
                 source_code=source_code,
                 source_hash=source_hash,

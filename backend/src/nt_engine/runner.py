@@ -35,11 +35,11 @@ from nt_engine.venues import (
     quote_currency_for_payload,
     venue_to_nt,
 )
-from quant_engine.backtest.causality import verify_vectorized_prefix_canary
 from quant_engine.backtest.universe import assert_symbol_in_universe_at_start
 from quant_engine.data import load_candles
 from quant_engine.data.futures_brackets import futures_symbol_dir
 from quant_engine.metrics import compute_metrics
+from quant_sdk.canary import verify_vectorized_prefix_canary
 from quant_sdk.safety import validate_strategy_ast
 
 

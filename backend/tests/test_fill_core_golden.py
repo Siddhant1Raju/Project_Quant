@@ -6,11 +6,9 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import cast
 
-import polars as pl
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from quant_engine.backtest import run_on_bar_backtest
 from quant_engine.execution import (
     ExecutionEvent,
     InstrumentSpec,
@@ -19,8 +17,6 @@ from quant_engine.execution import (
     apply_execution_event,
 )
 from quant_engine.metrics import compute_daily_sharpe, compute_drawdown_series, compute_metrics
-from quant_sdk.context import BarContext
-from quant_sdk.strategy import OrderIntent, Strategy
 
 SPEC = InstrumentSpec(
     venue="binance_spot",
@@ -151,41 +147,6 @@ def test_filters_step_size_min_notional_and_spot_long_only_guards() -> None:
     )
     assert round_out.fill is not None
     assert round_out.fill.qty == Decimal("0.50")
-
-
-class _EnterWithSlTpOnce(Strategy):
-    def on_bar(self, ctx: BarContext) -> OrderIntent | None:
-        if ctx.bar_index == 0:
-            return OrderIntent(
-                side="BUY",
-                qty=Decimal("1.00"),
-                sl_price=Decimal("95.00"),
-                tp_price=Decimal("110.00"),
-            )
-        return None
-
-
-def test_same_bar_sl_tp_ambiguity_resolves_sl_first() -> None:
-    t0 = datetime(2024, 1, 1, 0, 0, tzinfo=UTC)
-    # Bar 0 emits entry; Bar 1 opens at 100, rises, hits BOTH low=94 (SL) and high=115 (TP)
-    df = pl.DataFrame(
-        {
-            "ts": [t0, t0 + timedelta(hours=1)],
-            "open": [100.0, 100.0],
-            "high": [101.0, 115.0],
-            "low": [99.0, 94.0],
-            "close": [100.5, 108.0],
-            "volume": [10.0, 10.0],
-            "quote_volume": [1000.0, 1080.0],
-            "trade_count": [10, 10],
-        }
-    ).with_columns(pl.col("ts").cast(pl.Datetime("ms", "UTC")))
-
-    res = run_on_bar_backtest(df, _EnterWithSlTpOnce(), SPEC, initial_cash=Decimal("1000.00"))
-    assert len(res.state.fills) == 2
-    assert res.state.fills[0].source == "bar_open"
-    assert res.state.fills[1].source == "sl_hit"
-    assert res.state.fills[1].raw_price == Decimal("95.00")
 
 
 def test_sharpe_uses_sqrt_365_on_daily_utc_returns() -> None:

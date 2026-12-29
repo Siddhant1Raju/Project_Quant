@@ -14,10 +14,10 @@ from typing import Any
 
 import polars as pl
 
+from nt_engine.runner import run_nautilus_backtest_df
+from nt_engine.strategies import sma_crossover
 from quant_engine.backtest import (
     assert_symbol_in_universe_at_start,
-    run_on_bar_backtest,
-    run_vectorized_backtest,
     save_backtest_artifacts,
 )
 from quant_engine.data import (
@@ -32,9 +32,6 @@ from quant_engine.data import (
     validate_venue_symbol,
 )
 from quant_engine.data.contracts import ONE_MINUTE_MS
-from quant_engine.execution import InstrumentSpec
-from quant_sdk.safety import validate_strategy_ast
-from quant_sdk.strategies import sma_crossover
 
 
 def _parse_iso_utc(value: str | None) -> datetime | None:
@@ -173,25 +170,25 @@ def _cmd_backtest(args: argparse.Namespace) -> int:
     if strategy_file is None:
         raise RuntimeError("Unable to locate strategy source file")
     strategy_source = Path(strategy_file).read_text(encoding="utf-8")
-    validate_strategy_ast(strategy_source)
 
-    instrument = InstrumentSpec(
-        venue=VENUE_BINANCE_SPOT,
-        venue_symbol=sym,
-        tick_size=Decimal(args.tick_size),
-        step_size=Decimal(args.step_size),
-        min_notional=Decimal(args.min_notional),
-    )
     initial_cash = Decimal(args.initial_cash)
-    if args.mode == "on_bar":
-        strategy = sma_crossover.SmaCrossoverStrategy(params)
-        result = run_on_bar_backtest(
-            df, strategy, instrument, initial_cash=initial_cash, params=params
-        )
-    else:
-        result = run_vectorized_backtest(
-            df, sma_crossover.generate_signals, instrument, initial_cash=initial_cash, params=params
-        )
+    run_id = datetime.now(tz=UTC).strftime("cli-%Y%m%d%H%M%S")
+    payload: dict[str, Any] = {
+        "run_id": run_id,
+        "script_id": args.strategy,
+        "source_code": strategy_source,
+        "venue": VENUE_BINANCE_SPOT,
+        "venue_symbol": sym,
+        "display_symbol": sym,
+        "quote_asset": "USDT",
+        "interval": args.interval,
+        "tick_size": args.tick_size,
+        "step_size": args.step_size,
+        "min_notional": args.min_notional,
+        "initial_cash": str(initial_cash),
+        "params": params,
+    }
+    result, _strategy = run_nautilus_backtest_df(df, payload)
 
     effective_end = end_ts or df.get_column("ts").max()
     artifact_dir = save_backtest_artifacts(
@@ -200,6 +197,7 @@ def _cmd_backtest(args: argparse.Namespace) -> int:
         strategy_source=strategy_source,
         metadata={
             "strategy": args.strategy,
+            "engine": "nautilus",
             "mode": args.mode,
             "venue": VENUE_BINANCE_SPOT,
             "venue_symbol": sym,

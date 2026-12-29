@@ -17,11 +17,10 @@ from brokers.paper import (
     instrument_to_spec,
 )
 from brokers.paper_brackets import evaluate_tick_brackets
-from quant_engine.backtest import run_on_bar_backtest
+from nt_engine.runner import run_nautilus_backtest_df
 from quant_engine.data import load_candles
 from quant_engine.db import AccountRow, Instrument, PositionRow, session_scope
 from quant_engine.execution import ExecutionEvent, LedgerState, apply_execution_event
-from quant_sdk.strategies.sma_crossover import SmaCrossoverStrategy
 
 TEST_SA_URL = "postgresql+psycopg://quant:quant_local_dev@127.0.0.1:5433/project_quant_test"
 
@@ -192,8 +191,24 @@ def test_scripts_and_backtest_artifacts_endpoints(
         spec = instrument_to_spec(inst)
 
     df = load_candles(data_dir, "BTCUSDT", interval="1m")
-    res = run_on_bar_backtest(
-        df, SmaCrossoverStrategy({"fast": 5, "slow": 15}), spec, run_id="bt-art-1"
+    res, _ = run_nautilus_backtest_df(
+        df,
+        {
+            "run_id": "bt-art-1",
+            "script_id": "sma_crossover",
+            "venue": spec.venue,
+            "venue_symbol": spec.venue_symbol,
+            "display_symbol": spec.venue_symbol,
+            "base_asset": "BTC",
+            "quote_asset": "USDT",
+            "interval": "1m",
+            "tick_size": str(spec.tick_size),
+            "step_size": str(spec.step_size),
+            "min_notional": str(spec.min_notional),
+            "taker_fee_bps": str(spec.taker_fee_bps),
+            "initial_cash": "10000",
+            "params": {"fast": 5, "slow": 15},
+        },
     )
     from quant_engine.backtest import save_backtest_artifacts
     from quant_engine.db import BacktestRunRow

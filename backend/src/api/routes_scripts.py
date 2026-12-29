@@ -27,6 +27,7 @@ class ScriptPayload(BaseModel):
 
 class ValidateScriptRequest(BaseModel):
     source_code: str = Field(..., min_length=1, max_length=65_536)
+    script_id: str | None = None
 
 
 def _session_factory(request: Request) -> sessionmaker[Session]:
@@ -78,7 +79,13 @@ def list_scripts(request: Request) -> list[dict[str, Any]]:
 
 
 @router.post("/validate")
-def validate_script(body: ValidateScriptRequest) -> dict[str, Any]:
+def validate_script(body: ValidateScriptRequest, request: Request) -> dict[str, Any]:
+    if body.script_id:
+        factory = _session_factory(request)
+        with factory() as session:
+            row = session.get(PythonScriptRow, body.script_id)
+            if row is not None and row.is_builtin:
+                return {"valid": True, "errors": [], "builtin": True}
     errors = _validate_strategy_source(body.source_code)
     return {"valid": len(errors) == 0, "errors": errors}
 

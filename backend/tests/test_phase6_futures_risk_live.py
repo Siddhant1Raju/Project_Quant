@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-import polars as pl
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session, sessionmaker
@@ -16,8 +15,6 @@ from sqlalchemy.orm import Session, sessionmaker
 from api.app import create_app
 from api.config import AppConfig
 from brokers.risk_guard import RiskViolationError, assert_live_script_allowed
-from quant_engine.backtest import run_futures_backtest
-from quant_engine.data.contracts import CANDLE_COLUMNS
 from quant_engine.data.futures_data import (
     DEFAULT_UM_BRACKETS,
     FuturesDataMissingError,
@@ -32,21 +29,12 @@ from quant_engine.db import (
     PythonScriptRow,
     session_scope,
 )
-from quant_engine.execution import InstrumentSpec
-from quant_sdk import BarContext, OrderIntent, Strategy
 
 TEST_SA_URL = "postgresql+psycopg://quant:quant_local_dev@127.0.0.1:5433/project_quant_test"
 DEFAULT_ACC = "00000000-0000-0000-0000-000000000001"
 
 
-class _AlwaysLongOnceStrategy(Strategy):
-    def on_bar(self, ctx: BarContext) -> list[OrderIntent]:
-        if ctx.bar_index == 0 and ctx.position is None:
-            return [OrderIntent(side="BUY", qty=Decimal("1.0"))]
-        return []
-
-
-def test_futures_prerequisites_funding_and_mark_liquidation(tmp_path: Path) -> None:
+def test_futures_prerequisites_and_ingestion(tmp_path: Path) -> None:
     with pytest.raises(FuturesDataMissingError):
         assert_futures_prerequisites(tmp_path, "BTCUSDT")
 
@@ -80,103 +68,7 @@ def test_futures_prerequisites_funding_and_mark_liquidation(tmp_path: Path) -> N
     assert summary["mark_rows"] == 3
     assert summary["bracket_tiers"] == 5
     assert_futures_prerequisites(tmp_path, "BTCUSDT")
-
-    candles_df = (
-        pl.DataFrame(
-            {
-                "ts": [t0, t1, t2],
-                "open": [10000.0, 10000.0, 5500.0],
-                "high": [10050.0, 10050.0, 5550.0],
-                "low": [9950.0, 9950.0, 5200.0],
-                "close": [10000.0, 10000.0, 5200.0],
-                "volume": [10.0, 10.0, 10.0],
-                "quote_volume": [100000.0, 100000.0, 52000.0],
-                "trade_count": [10, 10, 10],
-            }
-        )
-        .with_columns(pl.col("ts").cast(pl.Datetime("ms", "UTC")))
-        .select(list(CANDLE_COLUMNS))
-    )
-    fdir = tmp_path / "futures" / "um" / "BTCUSDT"
-    res = run_futures_backtest(
-        candles_df,
-        _AlwaysLongOnceStrategy(),
-        InstrumentSpec(
-            venue="binance_futures",
-            venue_symbol="BTCUSDT",
-            tick_size=Decimal("0.1"),
-            step_size=Decimal("0.001"),
-            min_notional=Decimal("10"),
-        ),
-        funding_df=pl.read_parquet(fdir / "funding.parquet"),
-        mark_df=pl.read_parquet(fdir / "mark_candles.parquet"),
-        brackets=load_futures_brackets(tmp_path, "BTCUSDT") or list(DEFAULT_UM_BRACKETS),
-        leverage=5,
-        initial_cash=Decimal("2500"),
-    )
-    assert any(ev.source == "liquidation" for ev in res.execution_events)
-
-
-def test_futures_cross_zero_flip_resets_entry_price() -> None:
-    class _FlipStrategy(Strategy):
-        def on_bar(self, ctx: BarContext) -> list[OrderIntent]:
-            if ctx.bar_index == 0:
-                return [OrderIntent(side="BUY", qty=Decimal("1.0"))]
-            if ctx.bar_index == 1:
-                return [OrderIntent(side="SELL", qty=Decimal("2.0"))]
-            return []
-
-    t0 = datetime(2025, 1, 1, 0, 0, tzinfo=UTC)
-    df = (
-        pl.DataFrame(
-            {
-                "ts": [t0 + timedelta(hours=i) for i in range(4)],
-                "open": [100.0, 100.0, 200.0, 200.0],
-                "high": [101.0, 101.0, 201.0, 201.0],
-                "low": [99.0, 99.0, 199.0, 199.0],
-                "close": [100.0, 100.0, 200.0, 200.0],
-                "volume": [10.0, 10.0, 10.0, 10.0],
-                "quote_volume": [1000.0, 1000.0, 2000.0, 2000.0],
-                "trade_count": [1, 1, 1, 1],
-            }
-        )
-        .with_columns(pl.col("ts").cast(pl.Datetime("ms", "UTC")))
-        .select(list(CANDLE_COLUMNS))
-    )
-    empty_f = pl.DataFrame(
-        schema={
-            "ts": pl.Datetime("ms", "UTC"),
-            "funding_rate": pl.Float64,
-            "mark_price": pl.Float64,
-        }
-    )
-    empty_m = pl.DataFrame(
-        schema={
-            "ts": pl.Datetime("ms", "UTC"),
-            "open": pl.Float64,
-            "high": pl.Float64,
-            "low": pl.Float64,
-            "close": pl.Float64,
-        }
-    )
-    res = run_futures_backtest(
-        df,
-        _FlipStrategy(),
-        InstrumentSpec(
-            venue="binance_futures",
-            venue_symbol="BTCUSDT",
-            tick_size=Decimal("0.1"),
-            step_size=Decimal("0.001"),
-            min_notional=Decimal("10"),
-        ),
-        funding_df=empty_f,
-        mark_df=empty_m,
-        brackets=list(DEFAULT_UM_BRACKETS),
-        leverage=2,
-        initial_cash=Decimal("1000"),
-    )
-    assert res.state.fills[1].avg_entry_after == res.state.fills[1].fill_price
-    assert res.state.fills[1].avg_entry_after != res.state.fills[0].avg_entry_after
+    assert len(load_futures_brackets(tmp_path, "BTCUSDT") or list(DEFAULT_UM_BRACKETS)) == 5
 
 
 def test_phase6_risk_guard_credentials_clock_reconcile_and_kill_all(
@@ -299,7 +191,7 @@ def test_phase6_risk_guard_credentials_clock_reconcile_and_kill_all(
     app.state.live_http_client = httpx.Client(transport=httpx.MockTransport(exchange_handler))
 
     with TestClient(app) as client:
-        # Futures backtest fails before funding/mark/brackets ingest
+        # Nautilus backtest fails fast with 409 NO_LOCAL_DATA when local candles are missing
         bad_fut = client.post(
             "/api/backtests",
             json={
@@ -310,7 +202,7 @@ def test_phase6_risk_guard_credentials_clock_reconcile_and_kill_all(
                 "script_id": "sma_crossover",
             },
         )
-        assert bad_fut.status_code == 400
+        assert bad_fut.status_code == 409
 
         # Encrypted credential storage never leaks api_secret
         cred = client.post(

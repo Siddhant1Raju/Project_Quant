@@ -30,7 +30,7 @@ from quant_engine.db.models import BacktestRunRow, PythonScriptRow, UniverseSnap
 router = APIRouter(prefix="/api", tags=["backtests"])
 
 
-VALID_ENGINES = frozenset({"legacy", "nautilus"})
+VALID_ENGINES = frozenset({"nautilus"})
 
 
 class CreateBacktestRequest(BaseModel):
@@ -44,7 +44,7 @@ class CreateBacktestRequest(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
     seed: int | None = None
     venue: str | None = None
-    engine: str = "legacy"
+    engine: str = "nautilus"
 
 
 def _session_factory(request: Request) -> sessionmaker[Session]:

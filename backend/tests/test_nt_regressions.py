@@ -2,17 +2,23 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
 import polars as pl
 import pytest
 
+from nt_engine.result import BacktestResult, FillHolder
 from nt_engine.runner import run_nautilus_backtest_df
 from quant_engine.backtest.artifacts import save_backtest_artifacts
-from quant_engine.backtest.engine import run_on_bar_backtest
-from quant_engine.execution import InstrumentSpec
-from quant_sdk.strategies.sma_crossover import SmaCrossoverStrategy
+from quant_engine.execution import (
+    ExecutionEvent,
+    InstrumentSpec,
+    LedgerState,
+    apply_execution_event,
+)
+from quant_engine.metrics import compute_metrics
 from worker.research_runner import run_research_payload
 
 FIXTURE_PATH = Path(__file__).parent / "fixtures" / "btcusdt_1h_small.parquet"
@@ -39,9 +45,8 @@ def _base_payload(venue: str = "binance_spot", **overrides: object) -> dict[str,
     return payload
 
 
-def test_legacy_backtest_sets_is_close_for_monte_carlo(tmp_path: Path) -> None:
-    df = pl.read_parquet(FIXTURE_PATH).head(500)
-    params = {"fast": 10, "slow": 20, "pct_cash": "0.95"}
+def test_fill_core_sets_is_close_for_monte_carlo(tmp_path: Path) -> None:
+    t0 = datetime(2025, 1, 1, 0, 0, tzinfo=UTC)
     inst = InstrumentSpec(
         venue="binance_spot",
         venue_symbol="BTCUSDT",
@@ -51,28 +56,47 @@ def test_legacy_backtest_sets_is_close_for_monte_carlo(tmp_path: Path) -> None:
         taker_fee_bps=Decimal("10"),
         slippage_bps=Decimal("0"),
     )
-    legacy = run_on_bar_backtest(
-        df,
-        SmaCrossoverStrategy(params),
+    state = LedgerState(cash=Decimal("10000"), initial_cash=Decimal("10000"))
+    state = apply_execution_event(
+        state,
+        ExecutionEvent("BTCUSDT", "BUY", Decimal("100"), t0, "bar_open", qty=Decimal("1")),
         inst,
-        initial_cash=Decimal("10000"),
-        params=params,
-        run_id="legacy-mc-check",
-    )
-    assert legacy.metrics.closed_trades > 0
-    assert all(f.is_close for f in legacy.state.fills if f.side == "SELL")
+    ).state
+    state = apply_execution_event(
+        state,
+        ExecutionEvent(
+            "BTCUSDT", "SELL", Decimal("110"), t0 + timedelta(hours=1), "bar_open", qty=Decimal("1")
+        ),
+        inst,
+    ).state
+    assert state.fills[0].is_close is False
+    assert state.fills[1].is_close is True
 
-    save_backtest_artifacts(tmp_path, legacy, strategy_source="# legacy\n", metadata={})
+    metrics, curve = compute_metrics(
+        [
+            (t0, Decimal("10000"), Decimal("9899.9")),
+            (t0 + timedelta(hours=1), state.cash, state.cash),
+        ],
+        state.fills,
+        Decimal("10000"),
+    )
+    res = BacktestResult(
+        run_id="fillcore-mc-check",
+        state=FillHolder(fills=state.fills),
+        metrics=metrics,
+        equity_curve=curve,
+    )
+    save_backtest_artifacts(tmp_path, res, strategy_source="# paper/fillcore\n", metadata={})
     mc = run_research_payload(
         {
             "job_type": "monte_carlo",
-            "run_id": "mc-from-legacy",
+            "run_id": "mc-from-fillcore",
             "data_dir": str(tmp_path),
-            "params": {"source_run_id": "legacy-mc-check", "num_paths": 50},
+            "params": {"source_run_id": "fillcore-mc-check", "num_paths": 50},
             "seed": 42,
         }
     )
-    assert mc["metrics"]["observations"] == legacy.metrics.closed_trades
+    assert mc["metrics"]["observations"] == 1
 
 
 def test_signal_replay_cancels_orphan_bracket_and_handles_nan() -> None:

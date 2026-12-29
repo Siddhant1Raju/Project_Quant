@@ -10,25 +10,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-import polars as pl
-
-from quant_engine.backtest import (
-    assert_symbol_in_universe_at_start,
-    run_futures_backtest,
-    run_on_bar_backtest,
-    run_vectorized_backtest,
-    save_backtest_artifacts,
-    verify_vectorized_prefix_canary,
-)
-from quant_engine.data import load_candles
-from quant_engine.data.futures_data import (
-    assert_futures_prerequisites,
-    futures_symbol_dir,
-    load_futures_brackets,
-)
-from quant_engine.execution import InstrumentSpec
-from quant_sdk.safety import validate_strategy_ast
-from quant_sdk.strategies.sma_crossover import SmaCrossoverStrategy, generate_signals
+from quant_engine.backtest import save_backtest_artifacts
 from worker.research_runner import run_research_payload
 
 
@@ -37,7 +19,10 @@ def _run_payload(payload: dict[str, Any]) -> dict[str, Any]:
     if job_type in ("monte_carlo", "efficient_frontier"):
         return run_research_payload(payload)
 
-    run_id = str(payload["run_id"])
+    engine = str(payload.get("engine", "nautilus"))
+    if engine != "nautilus":
+        raise ValueError(f"Unsupported backtest engine '{engine}' (legacy engine removed)")
+
     data_dir = Path(str(payload["data_dir"]))
     script_id = str(payload["script_id"])
     source_code = str(payload["source_code"])
@@ -50,8 +35,11 @@ def _run_payload(payload: dict[str, Any]) -> dict[str, Any]:
     params = dict(payload.get("params", {}))
     initial_cash = Decimal(str(payload.get("initial_cash", "10000")))
 
-    engine = str(payload.get("engine", "legacy"))
-    is_builtin = bool(payload.get("is_builtin", False))
+    import nautilus_trader
+
+    from nt_engine.runner import run_nautilus_backtest
+
+    nt_result = run_nautilus_backtest(payload)
     metadata: dict[str, Any] = {
         "script_id": script_id,
         "mode": mode,
@@ -62,110 +50,13 @@ def _run_payload(payload: dict[str, Any]) -> dict[str, Any]:
         "end_ts": end_ts.isoformat(),
         "params": params,
         "initial_cash": str(initial_cash),
-        "engine": engine,
+        "engine": "nautilus",
+        "nt_version": nautilus_trader.__version__,
+        "funding_model": nt_result.funding_model,
+        "liquidation_model": "none",
     }
-
-    if engine == "nautilus":
-        import nautilus_trader
-
-        from nt_engine.runner import run_nautilus_backtest
-
-        nt_result = run_nautilus_backtest(payload)
-        metadata["nt_version"] = nautilus_trader.__version__
-        metadata["funding_model"] = nt_result.funding_model
-        metadata["liquidation_model"] = "none"
-        save_backtest_artifacts(data_dir, nt_result, strategy_source=source_code, metadata=metadata)
-        return {"metrics": asdict(nt_result.metrics)}
-
-    if not is_builtin:
-        validate_strategy_ast(source_code)
-
-    df = load_candles(
-        data_dir,
-        venue_symbol,
-        interval=interval,
-        venue=venue,
-        start_ts=start_ts,
-        end_ts=end_ts,
-    )
-    # Backtests run strictly on locally downloaded Parquet data — never live REST.
-    if df.is_empty():
-        raise ValueError(
-            f"No local candles for {venue}:{venue_symbol} {interval} "
-            f"in {start_ts.date()}..{end_ts.date()} — download data first"
-        )
-
-    if payload.get("enforce_universe", True):
-        assert_symbol_in_universe_at_start(data_dir, venue_symbol, start_ts, venue=venue)
-
-    instrument = InstrumentSpec(
-        venue=venue,
-        venue_symbol=venue_symbol,
-        tick_size=Decimal(str(payload["tick_size"])),
-        step_size=Decimal(str(payload["step_size"])),
-        min_notional=Decimal(str(payload["min_notional"])),
-        taker_fee_bps=Decimal(str(payload.get("taker_fee_bps", "10"))),
-        slippage_bps=Decimal(str(payload.get("slippage_bps", "1"))),
-    )
-
-    if venue == "binance_futures":
-        if script_id != "sma_crossover":
-            raise ValueError("USDⓈ-M Futures backtests currently require built-in 'sma_crossover'")
-        assert_futures_prerequisites(data_dir, venue_symbol)
-        fdir = futures_symbol_dir(data_dir, venue_symbol)
-        funding_df = pl.read_parquet(fdir / "funding.parquet")
-        mark_df = pl.read_parquet(fdir / "mark_candles.parquet")
-        brackets = load_futures_brackets(data_dir, venue_symbol)
-        result = run_futures_backtest(
-            df,
-            SmaCrossoverStrategy(params),
-            instrument,
-            funding_df=funding_df,
-            mark_df=mark_df,
-            brackets=brackets,
-            leverage=int(params.get("leverage", 5)),
-            initial_cash=initial_cash,
-            params=params,
-            run_id=run_id,
-        )
-    elif script_id == "sma_crossover":
-        if mode == "vectorized":
-            result = run_vectorized_backtest(
-                df,
-                generate_signals,
-                instrument,
-                initial_cash=initial_cash,
-                params=params,
-                run_id=run_id,
-            )
-        else:
-            result = run_on_bar_backtest(
-                df,
-                SmaCrossoverStrategy(params),
-                instrument,
-                initial_cash=initial_cash,
-                params=params,
-                run_id=run_id,
-            )
-    else:
-        namespace: dict[str, Any] = {}
-        exec(compile(source_code, f"{script_id}.py", "exec"), namespace)  # noqa: S102
-        gen_fn = namespace.get("generate_signals")
-        if not callable(gen_fn):
-            raise ValueError(f"Script '{script_id}' has no callable generate_signals(df, params)")
-        if df.height >= 25:
-            verify_vectorized_prefix_canary(df, gen_fn, params=params)
-        result = run_vectorized_backtest(
-            df,
-            gen_fn,
-            instrument,
-            initial_cash=initial_cash,
-            params=params,
-            run_id=run_id,
-        )
-
-    save_backtest_artifacts(data_dir, result, strategy_source=source_code, metadata=metadata)
-    return {"metrics": asdict(result.metrics)}
+    save_backtest_artifacts(data_dir, nt_result, strategy_source=source_code, metadata=metadata)
+    return {"metrics": asdict(nt_result.metrics)}
 
 
 def main() -> int:

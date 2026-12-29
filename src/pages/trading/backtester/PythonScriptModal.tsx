@@ -60,7 +60,10 @@ export function PythonScriptModal({
   const [description, setDescription] = useState(
     existing && !existing.is_builtin ? existing.description : "Vectorized Polars Spot strategy",
   );
-  const [source, setSource] = useState(existing?.source_code || STARTER_STRATEGY);
+  const [source, setSource] = useState(
+    existing && !existing.is_builtin ? existing.source_code || STARTER_STRATEGY : STARTER_STRATEGY,
+  );
+  const [viewingBuiltin, setViewingBuiltin] = useState(false);
   const [astErrors, setAstErrors] = useState<string[]>([]);
   const [astOk, setAstOk] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -69,7 +72,8 @@ export function PythonScriptModal({
 
   const loadScript = (s: VettedScript) => {
     setEditingId(s.is_builtin ? null : s.id);
-    setName(s.is_builtin ? `${s.name} (Copy)` : s.name);
+    setViewingBuiltin(Boolean(s.is_builtin));
+    setName(s.is_builtin ? `${s.name} (Read-Only)` : s.name);
     setDescription(s.description);
     setSource(s.source_code || STARTER_STRATEGY);
     setAstErrors([]);
@@ -151,9 +155,10 @@ export function PythonScriptModal({
           ))}
           <Button
             size="sm"
-            variant={editingId === null ? "secondary" : "outline"}
+            variant={editingId === null && !viewingBuiltin ? "secondary" : "outline"}
             onClick={() => {
               setEditingId(null);
+              setViewingBuiltin(false);
               setName("Custom Strategy");
               setDescription("User Spot strategy");
               setSource(STARTER_STRATEGY);
@@ -169,11 +174,13 @@ export function PythonScriptModal({
         <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
           <Input
             value={name}
+            readOnly={viewingBuiltin}
             onChange={(e) => setName(e.target.value)}
             placeholder="Strategy Name"
           />
           <Input
             value={description}
+            readOnly={viewingBuiltin}
             onChange={(e) => setDescription(e.target.value)}
             placeholder="Short description"
           />
@@ -181,6 +188,7 @@ export function PythonScriptModal({
 
         <textarea
           value={source}
+          readOnly={viewingBuiltin}
           onChange={(e) => {
             setSource(e.target.value);
             setAstOk(false);
@@ -189,6 +197,13 @@ export function PythonScriptModal({
           spellCheck={false}
           className="w-full p-2.5 rounded-sm bg-secondary border border-border text-foreground font-mono text-xs resize-y"
         />
+
+        {viewingBuiltin && (
+          <div className="text-xs text-muted-foreground">
+            Built-in vetted NautilusTrader strategy (read-only). Click &ldquo;+ New Template&rdquo;
+            to create a custom vectorized strategy.
+          </div>
+        )}
 
         {astErrors.length > 0 && (
           <div className="p-2 rounded-sm bg-destructive/15 border border-destructive/40 text-xs text-destructive space-y-0.5">
@@ -216,10 +231,21 @@ export function PythonScriptModal({
             <span />
           )}
           <div className="flex items-center gap-2">
-            <Button size="sm" variant="outline" onClick={handleValidate}>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={viewingBuiltin}
+              onClick={handleValidate}
+            >
               Validate AST
             </Button>
-            <Button size="sm" variant="default" loading={saving} onClick={handleSave}>
+            <Button
+              size="sm"
+              variant="default"
+              loading={saving}
+              disabled={viewingBuiltin}
+              onClick={handleSave}
+            >
               {editingId ? "Update Strategy" : "Save Strategy"}
             </Button>
           </div>
