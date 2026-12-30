@@ -7,13 +7,25 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import httpx
 from sqlalchemy.orm import Session, sessionmaker
 
+from api.data_download_models import (
+    MAX_DOWNLOAD_WORKERS as MAX_DOWNLOAD_WORKERS,
+)
+from api.data_download_models import (
+    DownloadJob as DownloadJob,
+)
+from api.data_download_models import (
+    MonthState as MonthState,
+)
+from api.data_download_models import (
+    finalize_range_job,
+    sync_download_db,
+)
 from quant_engine.data import (
     VENUE_BINANCE_SPOT,
     VENUE_DUKASCOPY,
@@ -22,7 +34,7 @@ from quant_engine.data import (
     load_data_manifest,
 )
 from quant_engine.data.alpaca_data import AlpacaFeedError
-from quant_engine.data.alpaca_writer import download_alpaca_range, ensure_alpaca_instrument
+from quant_engine.data.alpaca_writer import download_alpaca_range
 from quant_engine.data.contracts import (
     VENUE_ALPACA_STOCKS,
     ArchiveNotFoundError,
@@ -30,70 +42,11 @@ from quant_engine.data.contracts import (
     RateLimitExceededError,
     raw_month_parquet_path,
 )
-from quant_engine.data.dukascopy_data import (
-    download_dukascopy_range,
-    ensure_dukascopy_instrument,
-)
+from quant_engine.data.dukascopy_data import download_dukascopy_range
 from quant_engine.data.manifests import DataManifestEntry, DataManifestFile
-from quant_engine.data.yahoo_writer import download_yahoo_range, ensure_yahoo_instrument
-from quant_engine.db import import_manifests_to_db, session_scope
+from quant_engine.data.yahoo_writer import download_yahoo_range
 
 logger = logging.getLogger(__name__)
-MAX_DOWNLOAD_WORKERS = 2
-
-
-@dataclass
-class MonthState:
-    month: str
-    status: str = "pending"
-    bar_count: int = 0
-    gap_count: int = 0
-    error: str | None = None
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "month": self.month,
-            "status": self.status,
-            "bar_count": self.bar_count,
-            "gap_count": self.gap_count,
-            "error": self.error,
-        }
-
-
-@dataclass
-class DownloadJob:
-    job_id: str
-    venue_symbol: str
-    interval: str
-    months: list[MonthState]
-    venue: str = VENUE_BINANCE_SPOT
-    status: str = "running"
-    done: int = 0
-    skipped: int = 0
-    failed: int = 0
-    error: str | None = None
-    sync_warning: str | None = None
-    cancel_event: threading.Event = field(default_factory=threading.Event, repr=False)
-    total: int = field(init=False)
-
-    def __post_init__(self) -> None:
-        self.total = len(self.months)
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "job_id": self.job_id,
-            "venue": self.venue,
-            "venue_symbol": self.venue_symbol,
-            "interval": self.interval,
-            "status": self.status,
-            "total": self.total,
-            "done": self.done,
-            "skipped": self.skipped,
-            "failed": self.failed,
-            "error": self.error,
-            "sync_warning": self.sync_warning,
-            "months": [m.to_dict() for m in self.months],
-        }
 
 
 class DownloadJobRegistry:
@@ -173,19 +126,7 @@ class DownloadJobRegistry:
     def _sync_db(
         self, job: DownloadJob, data_dir: Path, session_factory: sessionmaker[Session]
     ) -> None:
-        try:
-            with session_scope(session_factory) as session:
-                if job.venue == VENUE_YAHOO:
-                    ensure_yahoo_instrument(session, job.venue_symbol)
-                elif job.venue == VENUE_ALPACA_STOCKS:
-                    ensure_alpaca_instrument(session, job.venue_symbol)
-                elif job.venue == VENUE_DUKASCOPY:
-                    ensure_dukascopy_instrument(session, job.venue_symbol)
-                import_manifests_to_db(session, data_dir)
-        except Exception as exc:
-            logger.exception("Failed syncing manifest to Postgres for job %s", job.job_id)
-            with self._lock:
-                job.sync_warning = f"Files saved, DB sync failed: {exc}"
+        sync_download_db(job, self._lock, data_dir, session_factory)
 
     def _finalize_range_job(
         self,
@@ -196,36 +137,7 @@ class DownloadJobRegistry:
         session_factory: sessionmaker[Session],
         label: str,
     ) -> None:
-        by_month = {e.month: e for e in written}
-        for idx, ms in enumerate(job.months):
-            entry = by_month.get(ms.month)
-            if entry is not None:
-                self._mark_month(
-                    job,
-                    idx,
-                    status=entry.status,
-                    bar_count=entry.bar_count,
-                    gap_count=entry.gap_count,
-                )
-                with self._lock:
-                    job.done += 1
-            else:
-                self._mark_month(job, idx, status="skipped", error="No bars returned")
-                with self._lock:
-                    job.skipped += 1
-        if skipped > 0 and job.skipped == 0:
-            with self._lock:
-                job.skipped = skipped
-        if written:
-            self._sync_db(job, data_dir, session_factory)
-        with self._lock:
-            if job.cancel_event.is_set():
-                job.status = "cancelled"
-            elif not written and skipped == 0:
-                job.status = "failed"
-                job.error = f"No closed {label} bars for {job.venue_symbol} {job.interval}"
-            else:
-                job.status = "succeeded"
+        finalize_range_job(job, self._lock, written, skipped, data_dir, session_factory, label)
 
     def _run_range_job(
         self,

@@ -454,8 +454,6 @@ def test_query_candles_backfills_left_before_first_parquet(monkeypatch: object) 
     import polars as pl
     from pytest import MonkeyPatch
 
-    from api import routes_market
-
     mp = monkeypatch  # type: ignore[assignment]
     assert isinstance(mp, MonkeyPatch)
 
@@ -510,13 +508,15 @@ def test_query_candles_backfills_left_before_first_parquet(monkeypatch: object) 
             )
         )
     )
-    mp.setattr(routes_market, "resolve_instrument", lambda *_a, **_k: None)
-    mp.setattr(routes_market, "cached_load_candles", lambda *_a, **_k: parquet_df)
-    mp.setattr(routes_market, "fetch_rest_candles", fake_rest)
-    mp.setattr(routes_market, "cached_rest_candles", lambda _k, _ttl, fn: fn())
+    from api import market_candle_query
+
+    mp.setattr(market_candle_query, "resolve_instrument", lambda *_a, **_k: None)
+    mp.setattr(market_candle_query, "cached_load_candles", lambda *_a, **_k: parquet_df)
+    mp.setattr(market_candle_query, "fetch_rest_candles", fake_rest)
+    mp.setattr(market_candle_query, "cached_rest_candles", lambda _k, _ttl, fn: fn())
 
     first_p_ms = int(t_p1.timestamp() * 1000)
-    res = routes_market._query_candles_payload(
+    res = market_candle_query.query_candles_payload(
         fake_req,  # type: ignore[arg-type]
         "BTCUSD",
         "4h",
@@ -529,7 +529,7 @@ def test_query_candles_backfills_left_before_first_parquet(monkeypatch: object) 
 
     # Target-time jump inside Parquet with fewer bars than `limit` also backfills left of Parquet
     rest_calls.clear()
-    res_target = routes_market._query_candles_payload(
+    res_target = market_candle_query.query_candles_payload(
         fake_req,  # type: ignore[arg-type]
         "BTCUSD",
         "4h",

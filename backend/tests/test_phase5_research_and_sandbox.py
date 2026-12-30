@@ -355,7 +355,7 @@ def test_market_candles_rest_fallback_for_registered_futures_and_spot(
 
     _factory, data_dir = pg_env
     fake_rows = df_fut
-    monkeypatch.setattr("api.routes_market.fetch_rest_candles", lambda *a, **kw: fake_rows)
+    monkeypatch.setattr("api.market_candle_query.fetch_rest_candles", lambda *a, **kw: fake_rows)
     app = create_app(
         AppConfig(
             database_url=TEST_SA_URL,

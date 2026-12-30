@@ -100,6 +100,11 @@ def test_fetch_nse_intraday_bars_and_resample() -> None:
 
 def test_fetch_nse_daily_history() -> None:
     reset_nse_cookies()
+    today = datetime.now(tz=UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    day1 = today - timedelta(days=3)
+    day2 = today - timedelta(days=2)
+    day1_str = day1.strftime("%Y-%m-%d")
+    day2_str = day2.strftime("%Y-%m-%d")
 
     def _handler(req: httpx.Request) -> httpx.Response:
         if req.url.path == "/":
@@ -111,7 +116,7 @@ def test_fetch_nse_daily_history() -> None:
             json={
                 "data": [
                     {
-                        "CH_TIMESTAMP": "2026-12-18",
+                        "CH_TIMESTAMP": day1_str,
                         "CH_OPENING_PRICE": "2890.0",
                         "CH_TRADE_HIGH_PRICE": "2925.0",
                         "CH_TRADE_LOW_PRICE": "2880.0",
@@ -119,7 +124,7 @@ def test_fetch_nse_daily_history() -> None:
                         "CH_TOT_TRADED_QTY": "1000000",
                     },
                     {
-                        "CH_TIMESTAMP": "2026-12-19",
+                        "CH_TIMESTAMP": day2_str,
                         "CH_OPENING_PRICE": 2910,
                         "CH_TRADE_HIGH_PRICE": 2930,
                         "CH_TRADE_LOW_PRICE": 2905,
@@ -147,12 +152,12 @@ def test_fetch_nse_daily_history() -> None:
     assert df.item(1, "volume") == pytest.approx(900000.0)
 
     # start_ms narrows the daily window
-    dec19_ms = int(datetime(2026, 12, 19, tzinfo=UTC).timestamp() * 1000)
+    day2_ms = int(day2.timestamp() * 1000)
     narrowed = fetch_nse_bars(
         "RELIANCE.NS",
         interval="1d",
-        start_ms=dec19_ms,
-        end_ms=dec19_ms + 86_400_000,
+        start_ms=day2_ms,
+        end_ms=day2_ms + 86_400_000,
         transport=httpx.MockTransport(_handler),
     )
     assert narrowed.height == 1

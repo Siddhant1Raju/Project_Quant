@@ -10,9 +10,9 @@ from fastapi import Request
 from sqlalchemy import or_, select
 
 from api.market_cache import instrument_to_dict
+from api.market_candle_query import query_candles_payload as _query_candles_payload
 from api.mcp_schemas import TOOL_SCHEMAS
 from api.multi_asset_helpers import fetch_multi_asset_quotes
-from api.routes_market import _query_candles_payload
 from quant_engine.db.models import (
     AccountRow,
     BacktestRunRow,

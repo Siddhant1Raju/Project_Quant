@@ -11,7 +11,7 @@ from typing import Any
 
 import duckdb
 import numpy as np
-from scipy.optimize import minimize  # type: ignore[import-untyped]
+from scipy.optimize import minimize
 
 from quant_engine.data import (
     CLEANER_VERSION,
