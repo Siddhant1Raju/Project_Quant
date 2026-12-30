@@ -28,6 +28,20 @@ def _parse_finite_positive_decimal(raw: Any) -> Decimal | None:
     return dec if dec.is_finite() and dec > 0 else None
 
 
+def _parse_signal_int(raw: Any) -> int:
+    if raw is None or isinstance(raw, bool):
+        return 0
+    if isinstance(raw, int):
+        return raw
+    if isinstance(raw, float):
+        return int(raw) if math.isfinite(raw) and raw.is_integer() else 0
+    if isinstance(raw, str):
+        text = raw.strip()
+        if text.lstrip("+-").isdigit():
+            return int(text)
+    return 0
+
+
 class SignalReplayConfig(StrategyConfig, frozen=True):
     """Configuration for SignalReplayStrategy (backtest-only)."""
 
@@ -73,7 +87,7 @@ class SignalReplayStrategy(QuantBaseStrategy):
         cfg = params or {}
         self.pct_cash = Decimal(str(cfg.get("pct_cash", config.pct_cash)))
         self.allow_short = bool(cfg.get("allow_short", False))
-        self._pending_brackets: tuple[Decimal | None, Decimal | None] | None = None
+        self._pending_brackets: tuple[OrderSide, Decimal | None, Decimal | None] | None = None
 
     def on_bar(self, bar: Bar) -> None:
         self._bar_index += 1
@@ -82,8 +96,7 @@ class SignalReplayStrategy(QuantBaseStrategy):
         row = self._signal_map.get(int(bar.ts_event))
         if row is None:
             return
-        sig_raw = row.get("signal")
-        sig = 0 if sig_raw is None else int(sig_raw)
+        sig = _parse_signal_int(row.get("signal"))
         signed_qty = self._signed_position_qty()
         price = bar.close.as_decimal()
 
@@ -101,10 +114,11 @@ class SignalReplayStrategy(QuantBaseStrategy):
                 self.cancel_all_orders(self._instrument_id)
                 sl_dec = _parse_finite_positive_decimal(row.get("sl_price"))
                 tp_dec = _parse_finite_positive_decimal(row.get("tp_price"))
-                if sl_dec is not None or tp_dec is not None:
-                    self._pending_brackets = (sl_dec, tp_dec)
-                else:
-                    self._pending_brackets = None
+                self._pending_brackets = (
+                    (OrderSide.SELL, sl_dec, tp_dec)
+                    if (sl_dec is not None or tp_dec is not None)
+                    else None
+                )
                 self._note_signal("BUY")
                 self.submit_order(
                     self.order_factory.market(self._instrument_id, OrderSide.BUY, qty)
@@ -121,7 +135,13 @@ class SignalReplayStrategy(QuantBaseStrategy):
             qty = self._calc_affordable_qty(price, self.pct_cash)
             if qty is not None:
                 self.cancel_all_orders(self._instrument_id)
-                self._pending_brackets = None
+                sl_dec = _parse_finite_positive_decimal(row.get("sl_price"))
+                tp_dec = _parse_finite_positive_decimal(row.get("tp_price"))
+                self._pending_brackets = (
+                    (OrderSide.BUY, sl_dec, tp_dec)
+                    if (sl_dec is not None or tp_dec is not None)
+                    else None
+                )
                 self._note_signal("SELL")
                 self.submit_order(
                     self.order_factory.market(self._instrument_id, OrderSide.SELL, qty)
@@ -134,9 +154,12 @@ class SignalReplayStrategy(QuantBaseStrategy):
             self.cancel_all_orders(self._instrument_id)
             self._pending_brackets = None
             return
-        # Attach SL/TP exits strictly post-fill (tp_post_only=False) so triggers match live book.
-        if self._pending_brackets is not None and event.order_side == OrderSide.BUY:
-            sl_dec, tp_dec = self._pending_brackets
+        # Attach SL/TP exits strictly post-fill (tp_post_only=False) for both long & short entries.
+        if self._pending_brackets is not None:
+            exit_side, sl_dec, tp_dec = self._pending_brackets
+            expected_entry = OrderSide.BUY if exit_side == OrderSide.SELL else OrderSide.SELL
+            if event.order_side != expected_entry:
+                return
             self._pending_brackets = None
             self.cancel_all_orders(self._instrument_id)
             qty = event.last_qty
@@ -144,7 +167,7 @@ class SignalReplayStrategy(QuantBaseStrategy):
                 self.submit_order(
                     self.order_factory.stop_market(
                         self._instrument_id,
-                        OrderSide.SELL,
+                        exit_side,
                         qty,
                         Price(sl_dec, self._price_prec),
                         reduce_only=True,
@@ -154,7 +177,7 @@ class SignalReplayStrategy(QuantBaseStrategy):
                 self.submit_order(
                     self.order_factory.limit(
                         self._instrument_id,
-                        OrderSide.SELL,
+                        exit_side,
                         qty,
                         Price(tp_dec, self._price_prec),
                         post_only=False,

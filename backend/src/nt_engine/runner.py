@@ -67,21 +67,18 @@ def _build_strategy(
     venue_str = str(payload["venue"])
     if not is_futures and bool(params.get("allow_short", False)):
         raise ValueError("allow_short=True is only supported on futures/MARGIN venues")
-    whole_lot = is_equity_venue(venue_str) or is_dated_futures_venue(venue_str)
-    size_inc = (
-        Decimal(max(1, int(Decimal(strip_decimal_zeros(str(payload["step_size"]))))))
-        if whole_lot
-        else Decimal(strip_decimal_zeros(str(payload["step_size"])))
-    )
-    min_notional = Decimal(str(payload["min_notional"]))
-    taker_fee_rate = Decimal(
-        str(payload.get("taker_fee_bps", "0" if whole_lot else "10"))
-    ) / Decimal("10000")
+    is_dated = is_dated_futures_venue(venue_str)
+    whole_lot = is_equity_venue(venue_str) or is_dated
+    raw_step = Decimal(strip_decimal_zeros(str(payload["step_size"])))
+    size_inc = Decimal(max(1, int(raw_step))) if whole_lot else raw_step
+    min_raw = payload.get("min_notional", "0") if is_dated else payload["min_notional"]
+    min_notional = Decimal(str(min_raw))
+    fee_bps = Decimal(str(payload.get("taker_fee_bps", "0" if whole_lot else "10")))
+    taker_fee_rate = fee_bps / Decimal("10000")
     mult_raw = getattr(instrument, "multiplier", Decimal("1"))
     multiplier = (
         mult_raw.as_decimal() if hasattr(mult_raw, "as_decimal") else Decimal(str(mult_raw))
     )
-
     common_kwargs: dict[str, Any] = {
         "venue": venue,
         "instrument_id": instrument.id,
@@ -218,11 +215,11 @@ def run_nautilus_backtest_df(
             instrument.size_precision,
         )
         engine.add_data(bars)
-        leverage = (
-            Decimal(str(params.get("leverage", 5)))
-            if is_futures
-            else (Decimal(str(params.get("leverage", 1))) if is_dated else Decimal("1"))
-        )
+        if is_dated:
+            max_lev = Decimal("1") / instrument.margin_init
+            leverage = min(Decimal(str(params.get("leverage", 1))), max_lev)
+        else:
+            leverage = Decimal(str(params.get("leverage", 5))) if is_futures else Decimal("1")
         strategy = _build_strategy(
             payload,
             df,

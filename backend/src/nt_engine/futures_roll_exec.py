@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import Sequence
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -19,7 +19,7 @@ from nautilus_trader.config import (
     RiskEngineConfig,
 )
 from nautilus_trader.model.data import Bar, BarType
-from nautilus_trader.model.enums import AccountType, BookType, OmsType, OrderSide
+from nautilus_trader.model.enums import AccountType, BookType, OmsType, OrderSide, OrderType
 from nautilus_trader.model.events import OrderFilled
 from nautilus_trader.model.identifiers import InstrumentId, TraderId, Venue
 from nautilus_trader.model.instruments import FuturesContract
@@ -47,7 +47,7 @@ class FuturesRollStrategy(Strategy):  # type: ignore[misc]
         *,
         venue: Venue,
         quote_currency: str,
-        contract_chain: Sequence[tuple[ContractRollEntry, InstrumentId, BarType]],
+        contract_chain: Sequence[tuple[ContractRollEntry, FuturesContract, BarType]],
         target_qty: int = 1,
     ) -> None:
         super().__init__(config)
@@ -65,7 +65,10 @@ class FuturesRollStrategy(Strategy):  # type: ignore[misc]
         self._pending_roll_qty = 0
         self._rolled_from: set[int] = set()
         self._fill_state = FillCaptureState()
-        self.recorded_points: list[tuple[Any, Decimal, Decimal]] = []
+        self.recorded_points: list[tuple[datetime, Decimal, Decimal]] = []
+        self._last_bar_ts: datetime | None = None
+        self._last_bar_ts_init: int = -1
+        self._submitted_on_last_bar = False
 
     @property
     def captured_fills(self) -> tuple[Any, ...]:
@@ -82,8 +85,32 @@ class FuturesRollStrategy(Strategy):  # type: ignore[misc]
         equity = eq_map[self._quote_ccy].as_decimal() if self._quote_ccy in eq_map else cash
         return equity, cash
 
+    def _check_margin_for_open(self, inst: FuturesContract, price: Decimal, qty: int) -> None:
+        acct = self.cache.account_for_venue(self._venue)
+        free_bal = acct.balance_free(self._quote_ccy) if acct is not None else None
+        free = free_bal.as_decimal() if free_bal is not None else Decimal("0")
+        required = Decimal(abs(qty)) * price * inst.multiplier.as_decimal() * inst.margin_init
+        if required > free:
+            raise ValueError(
+                f"Insufficient initial margin for {inst.id} qty={qty}: "
+                f"required={required:.2f} > free={free:.2f}"
+            )
+
+    def _submit_market(self, inst_id: InstrumentId, side: OrderSide, qty: int) -> None:
+        self._submitted_on_last_bar = True
+        self.submit_order(self.order_factory.market(inst_id, side, Quantity.from_int(qty)))
+
+    def _close_and_advance(self, idx: int, inst_id: InstrumentId) -> None:
+        signed_qty = int(self.portfolio.net_position(inst_id))
+        self._rolled_from.add(idx)
+        if signed_qty != 0:
+            close_side = OrderSide.SELL if signed_qty > 0 else OrderSide.BUY
+            self._submit_market(inst_id, close_side, abs(signed_qty))
+            self._pending_roll_qty = signed_qty
+        self._active_idx = idx + 1
+
     def on_start(self) -> None:
-        for _entry, _inst_id, bt in self._chain:
+        for _entry, _inst, bt in self._chain:
             self.subscribe_bars(bt)
 
     def on_bar(self, bar: Bar) -> None:
@@ -92,53 +119,62 @@ class FuturesRollStrategy(Strategy):  # type: ignore[misc]
             return
         bar_dt = ns_to_utc_datetime(int(bar.ts_event))
         bar_date: date = bar_dt.date()
-        entry, inst_id, _bt = self._chain[idx]
+        self._last_bar_ts = bar_dt
+        self._last_bar_ts_init = int(bar.ts_init)
+        self._submitted_on_last_bar = False
+        entry, inst, _bt = self._chain[idx]
+        price = bar.close.as_decimal()
 
-        # Open initial position on the first bar of the front-month contract.
-        if not self._entered_initial and idx == 0:
-            side = OrderSide.BUY if self._target_qty > 0 else OrderSide.SELL
-            self.submit_order(
-                self.order_factory.market(inst_id, side, Quantity.from_int(abs(self._target_qty)))
-            )
-            self._entered_initial = True
-
-        # Close expiring contract flat on/after roll_date and queue opening next contract.
-        elif (
-            idx == self._active_idx
-            and idx < len(self._chain) - 1
-            and idx not in self._rolled_from
-            and bar_date >= entry.roll_date
+        # Catch-up roll if front contract ended/gapped before its roll_date.
+        while (
+            idx > self._active_idx
+            and self._active_idx < len(self._chain) - 1
+            and bar_date >= self._chain[self._active_idx][0].roll_date
         ):
-            signed_qty = int(self.portfolio.net_position(inst_id))
-            self._rolled_from.add(idx)
-            if signed_qty != 0:
-                close_side = OrderSide.SELL if signed_qty > 0 else OrderSide.BUY
-                self.submit_order(
-                    self.order_factory.market(
-                        inst_id, close_side, Quantity.from_int(abs(signed_qty))
-                    )
-                )
-                self._pending_roll_qty = signed_qty
-            self._active_idx = idx + 1
-
-        # Open the new contract at its unadjusted market price once active.
-        elif idx == self._active_idx and self._pending_roll_qty != 0:
-            open_side = OrderSide.BUY if self._pending_roll_qty > 0 else OrderSide.SELL
-            self.submit_order(
-                self.order_factory.market(
-                    inst_id, open_side, Quantity.from_int(abs(self._pending_roll_qty))
-                )
-            )
-            self._pending_roll_qty = 0
+            cur_idx = self._active_idx
+            self._close_and_advance(cur_idx, self._chain[cur_idx][1].id)
 
         if idx == self._active_idx:
+            # Never open an already-expired/at-roll front contract.
+            if (
+                not self._entered_initial
+                and idx < len(self._chain) - 1
+                and bar_date >= entry.roll_date
+            ):
+                self._rolled_from.add(idx)
+                self._active_idx = idx + 1
+            elif not self._entered_initial:
+                self._check_margin_for_open(inst, price, self._target_qty)
+                side = OrderSide.BUY if self._target_qty > 0 else OrderSide.SELL
+                self._submit_market(inst.id, side, abs(self._target_qty))
+                self._entered_initial = True
+            elif (
+                idx < len(self._chain) - 1
+                and idx not in self._rolled_from
+                and bar_date >= entry.roll_date
+            ):
+                self._close_and_advance(idx, inst.id)
+            elif self._pending_roll_qty != 0:
+                self._check_margin_for_open(inst, price, self._pending_roll_qty)
+                open_side = OrderSide.BUY if self._pending_roll_qty > 0 else OrderSide.SELL
+                self._submit_market(inst.id, open_side, abs(self._pending_roll_qty))
+                self._pending_roll_qty = 0
+
             equity, cash = self._current_equity_and_cash()
             self.recorded_points.append((bar_dt, equity, cash))
 
     def on_order_filled(self, event: OrderFilled) -> None:
         pos = self.cache.position(event.position_id) if event.position_id is not None else None
-        _eq, cash = self._current_equity_and_cash()
+        equity, cash = self._current_equity_and_cash()
         capture_fill_event(self._fill_state, event, position=pos, cash_after=cash)
+        if (
+            self._submitted_on_last_bar
+            and getattr(event, "order_type", None) == OrderType.MARKET
+            and int(event.ts_event) == self._last_bar_ts_init
+            and self.recorded_points
+            and self._last_bar_ts is not None
+        ):
+            self.recorded_points[-1] = (self._last_bar_ts, equity, cash)
 
 
 def run_dated_futures_roll_backtest(
@@ -153,11 +189,25 @@ def run_dated_futures_roll_backtest(
     """Replay dated futures across explicit unadjusted close-old / open-new roll legs."""
     if not contracts:
         raise ValueError("Cannot run roll backtest with empty contracts list")
+    seen_codes: set[str] = set()
+    seen_ids: set[str] = set()
+    for entry, inst, _df in contracts:
+        code = entry.contract_code.strip().upper()
+        inst_key = str(inst.id)
+        if code in seen_codes:
+            raise ValueError(f"Duplicate contract_code '{entry.contract_code}' in roll schedule")
+        if inst_key in seen_ids:
+            raise ValueError(f"Duplicate instrument_id '{inst_key}' in roll schedule")
+        seen_codes.add(code)
+        seen_ids.add(inst_key)
     by_code = {entry.contract_code: (entry, inst, df) for entry, inst, df in contracts}
     ordered = [
         by_code[entry.contract_code] for entry in _sorted_schedule([e for e, _, _ in contracts])
     ]
     venue = ordered[0][1].id.venue
+    if any(inst.id.venue != venue for _, inst, _ in ordered):
+        venues = sorted({str(inst.id.venue) for _, inst, _ in ordered})
+        raise ValueError(f"All contracts in a roll chain must share one venue, got {venues}")
     quote_ccy = Currency.from_str(quote_currency.upper())
 
     engine = BacktestEngine(
@@ -183,7 +233,7 @@ def run_dated_futures_roll_backtest(
             bar_execution=True,
             bar_adaptive_high_low_ordering=False,
         )
-        chain: list[tuple[ContractRollEntry, InstrumentId, BarType]] = []
+        chain: list[tuple[ContractRollEntry, FuturesContract, BarType]] = []
         for entry, inst, df in ordered:
             if df.is_empty():
                 raise ValueError(f"Contract '{entry.contract_code}' has empty candle DataFrame")
@@ -192,7 +242,7 @@ def run_dated_futures_roll_backtest(
                 df, inst.id, interval, inst.price_precision, inst.size_precision
             )
             engine.add_data(bars)
-            chain.append((entry, inst.id, bt))
+            chain.append((entry, inst, bt))
 
         strategy = FuturesRollStrategy(
             FuturesRollStrategyConfig(),

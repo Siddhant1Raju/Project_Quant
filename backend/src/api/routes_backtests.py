@@ -14,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from api.routes_market import resolve_instrument
+from nt_engine.venues import SUPPORTED_BACKTEST_VENUES
 from quant_engine import ENGINE_VERSION
 from quant_engine.backtest import SDK_VERSION
 from quant_engine.data import (
@@ -167,7 +168,7 @@ def submit_backtest(body: CreateBacktestRequest, request: Request) -> dict[str, 
             venue = inst.venue
             taker_fee_bps = str(inst.taker_fee_bps)
             if body.engine == "nautilus" and (
-                venue not in ("binance_spot", "binance_futures", "alpaca_stocks", "yahoo")
+                venue not in SUPPORTED_BACKTEST_VENUES
                 or (venue == "yahoo" and inst.asset_class not in ("equities", "equity", "stock"))
             ):
                 raise HTTPException(

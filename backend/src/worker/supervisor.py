@@ -87,7 +87,7 @@ def _build_job_payload(session: Session, job: ClaimedJob, data_dir: Path) -> dic
     if inst is None:
         raise ValueError(f"Unknown instrument '{inst_id}'")
 
-    return {
+    payload: dict[str, Any] = {
         "run_id": job.run_id,
         "job_type": job.job_type,
         "engine": job.engine,
@@ -114,6 +114,20 @@ def _build_job_payload(session: Session, job: ClaimedJob, data_dir: Path) -> dic
         "initial_cash": str(job.params_json.get("initial_cash", "10000")),
         "enforce_universe": bool(job.params_json.get("enforce_universe", True)),
     }
+    extra = inst.extra_json or {}
+    for key in (
+        "expiration_ns",
+        "activation_ns",
+        "multiplier",
+        "underlying",
+        "margin_init",
+        "margin_maint",
+    ):
+        if key in extra:
+            payload[key] = extra[key]
+        elif key in job.params_json:
+            payload[key] = job.params_json[key]
+    return payload
 
 
 def _sanitized_child_env() -> dict[str, str]:

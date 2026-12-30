@@ -191,16 +191,23 @@ def build_futures_contract(
     ac_key = asset_class.strip().lower()
     if ac_key not in ac_map:
         raise ValueError(f"Unsupported FuturesContract asset_class '{asset_class}'")
-    if multiplier <= Decimal("0"):
-        raise ValueError(f"multiplier must be > 0, got {multiplier}")
-    if lot_size < 1:
+    if not multiplier.is_finite() or multiplier <= Decimal("0"):
+        raise ValueError(f"multiplier must be finite and > 0, got {multiplier}")
+    if isinstance(lot_size, bool) or lot_size < 1:
         raise ValueError(f"lot_size must be >= 1, got {lot_size}")
+    if isinstance(activation_ns, bool) or isinstance(expiration_ns, bool):
+        raise ValueError("activation_ns and expiration_ns must be integers, not bool")
     if activation_ns >= expiration_ns:
         raise ValueError(
             f"activation_ns ({activation_ns}) must be < expiration_ns ({expiration_ns})"
         )
-    if margin_init <= Decimal("0") or margin_maint <= Decimal("0"):
-        raise ValueError("margin_init and margin_maint must be > 0 for FuturesContract")
+    if (
+        not margin_init.is_finite()
+        or not margin_maint.is_finite()
+        or margin_init <= Decimal("0")
+        or margin_maint <= Decimal("0")
+    ):
+        raise ValueError("margin_init and margin_maint must be finite and > 0 for FuturesContract")
     if margin_maint > margin_init:
         raise ValueError(f"margin_maint ({margin_maint}) must be <= margin_init ({margin_init})")
     code = contract_code.strip().upper()
@@ -243,21 +250,28 @@ def build_instrument_from_payload(
     if is_dated_futures_venue(venue):
         if "expiration_ns" not in payload:
             raise ValueError(f"Dated futures payload for '{venue}' requires 'expiration_ns'")
+        exp_raw, act_raw = payload["expiration_ns"], payload.get("activation_ns", 0)
+        if isinstance(exp_raw, bool) or isinstance(act_raw, bool):
+            raise ValueError("activation_ns and expiration_ns must be integers, not bool")
+        step_dec = Decimal(strip_decimal_zeros(str(payload.get("step_size", "1"))))
+        if not step_dec.is_finite() or step_dec < 1 or step_dec != int(step_dec):
+            raise ValueError(f"Dated futures step_size must be a positive integer, got {step_dec}")
+        raw_ac = payload.get("asset_class")
+        ac = (
+            str(raw_ac) if raw_ac is not None else ("fx" if venue.lower() == "cme" else "commodity")
+        )
         code = str(payload["venue_symbol"])
-        lot = max(1, int(Decimal(strip_decimal_zeros(str(payload.get("step_size", "1"))))))
         return build_futures_contract(
             contract_code=code,
             exchange=venue_to_nt(venue),
             underlying=str(payload.get("underlying") or payload.get("base_asset") or code[:2]),
-            asset_class=str(
-                payload.get("asset_class") or ("fx" if venue.lower() == "cme" else "commodity")
-            ),
+            asset_class=ac,
             currency=quote_currency_for_payload(payload),
             tick_size=Decimal(str(payload["tick_size"])),
             multiplier=Decimal(str(payload.get("multiplier", "1"))),
-            activation_ns=int(payload.get("activation_ns", 0)),
-            expiration_ns=int(payload["expiration_ns"]),
-            lot_size=lot,
+            activation_ns=int(act_raw),
+            expiration_ns=int(exp_raw),
+            lot_size=int(step_dec),
             fee_bps=Decimal(str(payload.get("taker_fee_bps", "0"))),
             margin_init=Decimal(str(payload.get("margin_init", "0.05"))),
             margin_maint=Decimal(str(payload.get("margin_maint", "0.025"))),

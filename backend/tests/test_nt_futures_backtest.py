@@ -68,6 +68,24 @@ def test_build_instrument_from_payload_dated_futures() -> None:
                 "min_notional": "1",
             }
         )
+    for bad in (
+        {"margin_init": "Infinity"},
+        {"step_size": "0"},
+        {"step_size": "0.5"},
+        {"expiration_ns": True},
+        {"asset_class": ""},
+    ):
+        base = {
+            "venue": "comex",
+            "venue_symbol": "GCZ25",
+            "tick_size": "0.10",
+            "step_size": "1",
+            "min_notional": "1",
+            "multiplier": "100",
+            "expiration_ns": 1_800_000_000_000_000_000,
+        }
+        with pytest.raises(ValueError):
+            build_instrument_from_payload({**base, **bad})
 
 
 def test_runner_supports_dated_futures_standard_margin_and_shorts() -> None:
@@ -199,4 +217,103 @@ def test_execution_roll_replay_uses_unadjusted_prices_and_pays_both_legs() -> No
     assert fills[0].fee == Decimal("20.00")
     assert fills[1].fee == Decimal("20.10")
     assert fills[2].fee == Decimal("20.25")
+    # Same-bar MARKET fill fees are reflected immediately on recorded_points.
+    assert strategy.recorded_points[0][2] == Decimal("99980.00")
     assert result.metrics is not None
+
+    # Reject duplicate contract codes, mixed venues, and under-margined accounts.
+    with pytest.raises(ValueError, match="Duplicate contract_code"):
+        run_dated_futures_roll_backtest(
+            [(gc1_entry, gc1, df1), (gc1_entry, gc1, df1)],
+            run_id="dup",
+            interval="1d",
+            initial_cash=Decimal("100000"),
+        )
+    cl2 = build_futures_contract(
+        contract_code="CLM25",
+        exchange="NYMEX",
+        underlying="CL",
+        asset_class="commodity",
+        currency="USD",
+        tick_size=Decimal("0.01"),
+        multiplier=Decimal("1000"),
+        activation_ns=0,
+        expiration_ns=1_800_000_000_000_000_000,
+    )
+    cl_entry = ContractRollEntry(
+        "CLM25",
+        "CL",
+        "NYMEX",
+        "commodity",
+        date(2025, 5, 1),
+        date(2025, 5, 20),
+        date(2025, 4, 25),
+        Decimal("1000"),
+    )
+    with pytest.raises(ValueError, match="share one venue"):
+        run_dated_futures_roll_backtest(
+            [(gc1_entry, gc1, df1), (cl_entry, cl2, df2)],
+            run_id="mixed",
+            interval="1d",
+            initial_cash=Decimal("100000"),
+        )
+    with pytest.raises(ValueError, match="Insufficient initial margin"):
+        run_dated_futures_roll_backtest(
+            [(gc1_entry, gc1, df1), (gc2_entry, gc2, df2)],
+            run_id="low-margin",
+            interval="1d",
+            initial_cash=Decimal("1000"),
+        )
+
+
+def test_signal_replay_short_brackets_and_bad_signal_values() -> None:
+    closes = [2000.0, 2000.0, 2000.0, 2050.0, 2100.0] + [2100.0] * 25
+    df = _daily_bars(date(2025, 3, 1), closes)
+    script = (
+        "import polars as pl\n"
+        "def generate_signals(df, params):\n"
+        "    return df.select('ts').with_columns(\n"
+        "        pl.when(pl.int_range(pl.len()) == 2).then(pl.lit(-1))\n"
+        "        .otherwise(pl.lit(0)).alias('signal'),\n"
+        "        pl.when(pl.int_range(pl.len()) == 2).then(pl.lit(2020.0))\n"
+        "        .otherwise(pl.lit(None)).alias('sl_price'),\n"
+        "        pl.when(pl.int_range(pl.len()) == 2).then(pl.lit(1900.0))\n"
+        "        .otherwise(pl.lit(None)).alias('tp_price'),\n"
+        "    )\n"
+    )
+    _res, strat = run_nautilus_backtest_df(
+        df,
+        {
+            "run_id": "test-gc-short-sl",
+            "venue": "comex",
+            "venue_symbol": "GCZ25",
+            "interval": "1d",
+            "script_id": "short_sl",
+            "source_code": script,
+            "tick_size": "0.10",
+            "step_size": "1",
+            "multiplier": "100",
+            "taker_fee_bps": "1",
+            "margin_init": "0.20",
+            "margin_maint": "0.10",
+            "expiration_ns": 1_800_000_000_000_000_000,
+            "initial_cash": "250000",
+            "params": {"allow_short": True, "leverage": 10},
+        },
+    )
+    fills = strat.captured_fills
+    assert len(fills) == 2
+    assert fills[0].side == "SELL"
+    assert fills[1].side == "BUY" and fills[1].is_close is True and fills[1].source == "sl_hit"
+    # Leverage capped at 1 / margin_init (5x), never over-leveraging to 10x.
+    assert fills[0].qty * fills[0].fill_price * Decimal("100") * Decimal("0.20") <= Decimal(
+        "250000"
+    )
+
+    from nt_engine.strategies.signal_replay import _parse_signal_int
+
+    assert _parse_signal_int(None) == 0
+    assert _parse_signal_int(True) == 0
+    assert _parse_signal_int(float("nan")) == 0
+    assert _parse_signal_int("1.0") == 0
+    assert _parse_signal_int("-1") == -1
