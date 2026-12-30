@@ -127,6 +127,7 @@ export const liveApi = {
     script_id: string;
     venue: "binance_spot" | "binance_futures";
     venue_symbol: string;
+    initial_cash?: number;
     params?: Record<string, unknown>;
   }) =>
     request<LiveStrategyRunDto>("/live/strategy", {

@@ -172,7 +172,7 @@ def test_result_mapping_applies_multiplier_on_netting_reversal_and_notional() ->
     assert fills[2].notional == Decimal("602000.00")
 
 
-def test_missing_local_months_unions_1m_and_direct_tf() -> None:
+def test_missing_local_months_matches_load_candles_1m_global_rule() -> None:
     manifest = DataManifestFile(entries={})
     for tf, mon in (("1m", "2025-01"), ("1d", "2025-01"), ("1d", "2025-02"), ("1d", "2025-03")):
         key = DataManifestFile.key_for("yahoo", "AAPL", tf, mon)
@@ -189,10 +189,12 @@ def test_missing_local_months_unions_1m_and_direct_tf() -> None:
             gap_count=0,
             status="ready",
         )
-    assert (
-        _missing_local_months(manifest, "yahoo", "AAPL", "1d", ["2025-01", "2025-02", "2025-03"])
-        == []
-    )
+    # load_candles picks 1m globally when ANY 1m partition exists -> Feb/Mar must report missing.
+    assert _missing_local_months(
+        manifest, "yahoo", "AAPL", "1d", ["2025-01", "2025-02", "2025-03"]
+    ) == ["2025-02", "2025-03"]
+    # Pure direct-tf coverage (no partial 1m) succeeds cleanly.
+    assert _missing_local_months(manifest, "yahoo", "AAPL", "1d", ["2025-02", "2025-03"]) == []
 
 
 def test_roll_recorded_points_strictly_increasing_and_ema4_rejects_short() -> None:

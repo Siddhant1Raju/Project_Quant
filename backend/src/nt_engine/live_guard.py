@@ -11,6 +11,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from brokers.risk_guard import RiskViolationError, validate_pre_trade_risk
+from nt_engine.live_guard_helpers import effective_order_price as _effective_order_price
+from nt_engine.live_guard_helpers import parse_side as _parse_side
+from nt_engine.live_guard_helpers import to_dec as _to_dec
 from nt_engine.persistence import (
     fill_to_dict,
     persist_order_filled,
@@ -20,28 +23,6 @@ from nt_engine.persistence import (
 from nt_engine.ws_bridge import RelayClient
 from quant_engine.db.models import FillRow, RiskGuardConfigRow
 from quant_engine.db.session import session_scope
-
-
-def _parse_side(raw: Any) -> str:
-    name = getattr(raw, "name", str(raw)).upper()
-    if name in ("BUY", "1"):
-        return "BUY"
-    if name in ("SELL", "2"):
-        return "SELL"
-    raise RiskViolationError(f"Unrecognized order side '{raw}' blocked by live RiskGuard")
-
-
-def _to_dec(raw: Any) -> Decimal:
-    return raw.as_decimal() if hasattr(raw, "as_decimal") else Decimal(str(raw))
-
-
-def _effective_order_price(order: Any, fallback_price: Decimal) -> Decimal:
-    raw_px = getattr(order, "price", None)
-    if raw_px is not None:
-        px = _to_dec(raw_px)
-        if px > 0:
-            return max(px, fallback_price) if fallback_price > 0 else px
-    return fallback_price
 
 
 def is_kill_switch_active(session_factory: sessionmaker[Session], account_id: str) -> bool:
@@ -187,14 +168,22 @@ def attach_live_guards(
         return orig_submit_order_list(order_list, *args, **kwargs)
 
     def _guarded_modify(
-        order: Any, quantity: Any = None, price: Any = None, *a: Any, **kw: Any
+        order: Any,
+        quantity: Any = None,
+        price: Any = None,
+        trigger_price: Any = None,
+        client_id: Any = None,
+        params: Any = None,
     ) -> Any:
         side = _parse_side(getattr(order, "side", ""))
         new_qty = (
             _to_dec(quantity) if quantity is not None else _to_dec(getattr(order, "quantity", 0))
         )
-        new_px = _to_dec(price) if price is not None else _effective_order_price(order, last_close)
-        eff_px = max(new_px, last_close) if (new_px > 0 and last_close > 0) else new_px
+        cands = [_effective_order_price(order, last_close)]
+        for raw in (price, trigger_price):
+            if raw is not None:
+                cands.append(_to_dec(raw))
+        eff_px = max((c for c in cands if c > 0), default=Decimal("0"))
         validate_live_order(
             session_factory,
             account_id=account_id,
@@ -208,7 +197,14 @@ def attach_live_guards(
             multiplier=multiplier,
         )
         assert orig_modify_order is not None
-        return orig_modify_order(order, *a, quantity=quantity, price=price, **kw)
+        return orig_modify_order(
+            order,
+            quantity=quantity,
+            price=price,
+            trigger_price=trigger_price,
+            client_id=client_id,
+            params=params,
+        )
 
     def _guarded_on_bar(bar: Any) -> None:
         nonlocal last_close

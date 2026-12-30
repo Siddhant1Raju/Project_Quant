@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlalchemy as sa
 from alembic import op
 
 revision = "0006_scope_fill_trade_id"
@@ -20,6 +21,21 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    conn = op.get_bind()
+    dups = conn.execute(
+        sa.text(
+            "SELECT COUNT(*) FROM ("
+            "  SELECT exchange_trade_id FROM fills "
+            "  WHERE exchange_trade_id IS NOT NULL "
+            "  GROUP BY exchange_trade_id HAVING COUNT(*) > 1"
+            ") d"
+        )
+    ).scalar_one()
+    if dups:
+        raise RuntimeError(
+            f"Cannot downgrade 0006_scope_fill_trade_id: {dups} duplicate exchange_trade_id(s) "
+            "exist across instruments/accounts"
+        )
     op.drop_index("uq_fills_exchange_trade", table_name="fills")
     op.execute(
         "CREATE UNIQUE INDEX uq_fills_exchange_trade "

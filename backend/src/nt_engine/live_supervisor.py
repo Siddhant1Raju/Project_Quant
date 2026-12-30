@@ -30,12 +30,12 @@ def _pid_path(run_dir: Path, run_id: str) -> Path:
 def _pid_matches_run(pid: int, run_id: str) -> bool:
     cmdline_path = Path(f"/proc/{pid}/cmdline")
     if not cmdline_path.exists():
-        return True
+        return False
     try:
         cmdline = cmdline_path.read_text(encoding="utf-8", errors="ignore")
     except OSError:
         return False
-    return run_id in cmdline or "nt_engine.live_node" in cmdline
+    return run_id in cmdline
 
 
 def _unlink_quiet(path: Path) -> None:

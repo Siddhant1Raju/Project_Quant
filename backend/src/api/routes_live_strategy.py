@@ -42,6 +42,7 @@ class StartLiveStrategyRequest(BaseModel):
     strategy_class: str | None = None
     venue: str = Field(default="binance_futures", min_length=1, max_length=32)
     venue_symbol: str = Field(..., min_length=1, max_length=32)
+    initial_cash: Decimal | None = Field(default=None, gt=Decimal("0"))
     params: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -133,16 +134,22 @@ def start_live_strategy(body: StartLiveStrategyRequest, request: Request) -> dic
             raise HTTPException(status_code=404, detail=f"Unknown instrument '{inst_id}'")
         acct = session.get(AccountRow, account_id)
         if acct is None:
+            seed = body.initial_cash if body.initial_cash is not None else Decimal("0")
             acct = AccountRow(
                 id=account_id,
                 label="Live Nautilus Account",
                 venue=venue,
                 quote_currency="USDT",
-                initial_cash=Decimal("0"),
-                cash=Decimal("0"),
+                initial_cash=seed,
+                cash=seed,
                 status="ACTIVE",
             )
             session.add(acct)
+            session.flush()
+        elif body.initial_cash is not None and acct.initial_cash <= Decimal("0"):
+            acct.initial_cash = body.initial_cash
+            if acct.cash <= Decimal("0"):
+                acct.cash = body.initial_cash
             session.flush()
 
         strat_cls, _cfg_cls = BUILTIN_STRATEGY_REGISTRY[script.id]
@@ -226,9 +233,14 @@ def get_live_account(request: Request, account_id: str | None = None) -> dict[st
             .scalars()
             .all()
         )
+        pos_dtos: list[dict[str, Any]] = []
+        for p in positions:
+            inst_row = session.get(Instrument, p.instrument_id)
+            raw_mult = (inst_row.extra_json or {}).get("multiplier", "1") if inst_row else "1"
+            pos_dtos.append(position_to_dict(p, leverage=lev, multiplier=Decimal(str(raw_mult))))
         return {
             "account": account_to_dict(acct) if acct is not None else None,
-            "positions": [position_to_dict(p, leverage=lev) for p in positions],
+            "positions": pos_dtos,
             "orders": [order_to_dict(o) for o in orders],
             "fills": [fill_to_dict(f) for f in fills],
         }

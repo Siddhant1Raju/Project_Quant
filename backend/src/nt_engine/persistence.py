@@ -5,11 +5,15 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from nt_engine.persistence_dtos import account_to_dict as account_to_dict
+from nt_engine.persistence_dtos import fill_to_dict as fill_to_dict
+from nt_engine.persistence_dtos import order_to_dict as order_to_dict
+from nt_engine.persistence_dtos import position_to_dict as position_to_dict
 from nt_engine.result_mapping import ns_to_utc_datetime
 from quant_engine.db.models import (
     AccountRow,
@@ -54,6 +58,18 @@ def _source_from_order_type(order_type: str) -> str:
     return "live_tick"
 
 
+def _find_fill(
+    session: Session, account_id: str, instrument_id: str, exchange_trade_id: str
+) -> FillRow | None:
+    return session.execute(
+        select(FillRow).where(
+            FillRow.account_id == account_id,
+            FillRow.instrument_id == instrument_id,
+            FillRow.exchange_trade_id == exchange_trade_id,
+        )
+    ).scalar_one_or_none()
+
+
 def persist_order_filled(
     session: Session,
     *,
@@ -71,18 +87,8 @@ def persist_order_filled(
     cash_after: Decimal | None = None,
     order_qty: Decimal | None = None,
 ) -> tuple[OrderRow, FillRow, bool]:
-    """Idempotently upsert OrderRow and insert FillRow keyed by exchange_trade_id.
-
-    Checks ``exchange_trade_id`` FIRST so duplicate replays never double-count
-    ``order.filled_qty`` or corrupt ``avg_fill_price``.
-    """
-    existing_fill = session.execute(
-        select(FillRow).where(
-            FillRow.account_id == account_id,
-            FillRow.instrument_id == instrument_id,
-            FillRow.exchange_trade_id == exchange_trade_id,
-        )
-    ).scalar_one_or_none()
+    """Idempotently upsert OrderRow and insert FillRow keyed by (acct, inst, trade_id)."""
+    existing_fill = _find_fill(session, account_id, instrument_id, exchange_trade_id)
     if existing_fill is not None:
         existing_order = session.get(OrderRow, existing_fill.order_id)
         if existing_order is not None:
@@ -143,11 +149,27 @@ def persist_order_filled(
         realized_pnl=realized_pnl,
         created_at=occurred_at,
     )
-    session.add(fill)
+    try:
+        with session.begin_nested():
+            session.add(fill)
+            session.flush()
+    except IntegrityError:
+        dup = _find_fill(session, account_id, instrument_id, exchange_trade_id)
+        if dup is not None:
+            return (session.get(OrderRow, dup.order_id) or order), dup, False
+        raise
 
     if cash_after is not None:
+        latest_ts = session.execute(
+            select(func.max(FillRow.created_at)).where(FillRow.account_id == account_id)
+        ).scalar_one_or_none()
+        latest_utc = (
+            latest_ts.replace(tzinfo=UTC)
+            if (latest_ts is not None and latest_ts.tzinfo is None)
+            else latest_ts
+        )
         acct = session.get(AccountRow, account_id)
-        if acct is not None:
+        if acct is not None and (latest_utc is None or occurred_at >= latest_utc):
             acct.cash = cash_after
         net_delta = realized_pnl - fee
         ledger_kind = "fill_buy" if side.upper() == "BUY" else "fill_sell"
@@ -211,80 +233,3 @@ def sync_position_row(
         row.opened_at = opened_at or datetime.now(tz=UTC)
     session.flush()
     return ("PositionOpened" if flipped else "PositionUpdated"), row
-
-
-def account_to_dict(row: AccountRow) -> dict[str, Any]:
-    return {
-        "id": row.id,
-        "label": row.label,
-        "venue": row.venue,
-        "quote_currency": row.quote_currency,
-        "initial_cash": float(row.initial_cash),
-        "cash": float(row.cash),
-        "status": row.status,
-    }
-
-
-def position_to_dict(
-    row: PositionRow,
-    *,
-    mark_price: Decimal | None = None,
-    leverage: Decimal = Decimal("1"),
-    multiplier: Decimal = Decimal("1"),
-) -> dict[str, Any]:
-    entry = Decimal(row.avg_entry)
-    qty = Decimal(row.qty)
-    notional = entry * qty * multiplier
-    margin = notional / leverage if leverage > 0 else notional
-    upnl = Decimal("0")
-    if mark_price is not None:
-        delta = (mark_price - entry) if row.side == "LONG" else (entry - mark_price)
-        upnl = delta * qty * multiplier
-    return {
-        "id": row.id,
-        "account_id": row.account_id,
-        "instrument_id": row.instrument_id,
-        "side": row.side,
-        "qty": float(qty),
-        "avg_entry": float(entry),
-        "margin": float(margin),
-        "unrealized_pnl": float(upnl),
-        "sl_price": float(row.sl_price) if row.sl_price is not None else None,
-        "tp_price": float(row.tp_price) if row.tp_price is not None else None,
-        "opened_at": row.opened_at.isoformat(),
-    }
-
-
-def order_to_dict(row: OrderRow) -> dict[str, Any]:
-    return {
-        "id": row.id,
-        "account_id": row.account_id,
-        "instrument_id": row.instrument_id,
-        "client_order_id": row.client_order_id,
-        "side": row.side,
-        "order_type": row.order_type,
-        "qty": float(row.qty),
-        "price": float(row.price) if row.price is not None else None,
-        "filled_qty": float(row.filled_qty),
-        "avg_fill_price": float(row.avg_fill_price) if row.avg_fill_price is not None else None,
-        "status": row.status,
-        "updated_at": row.updated_at.isoformat(),
-    }
-
-
-def fill_to_dict(row: FillRow) -> dict[str, Any]:
-    return {
-        "id": row.id,
-        "order_id": row.order_id,
-        "account_id": row.account_id,
-        "instrument_id": row.instrument_id,
-        "exchange_trade_id": row.exchange_trade_id,
-        "side": row.side,
-        "source": row.source,
-        "fill_price": float(row.fill_price),
-        "qty": float(row.qty),
-        "notional": float(row.notional),
-        "fee": float(row.fee),
-        "realized_pnl": float(row.realized_pnl),
-        "created_at": row.created_at.isoformat(),
-    }

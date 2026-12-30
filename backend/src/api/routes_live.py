@@ -28,7 +28,11 @@ from brokers.binance_live import (
 )
 from brokers.binance_signing import to_reconciliation_dict
 from brokers.credentials import decrypt_credentials, mask_api_key, store_broker_credential
-from brokers.risk_guard import RiskViolationError, get_or_create_risk_config
+from brokers.risk_guard import (
+    RiskViolationError,
+    get_or_create_risk_config,
+    read_risk_config_dict,
+)
 from quant_engine.db.models import BrokerCredentialRow, LiveOrderReconciliationRow
 
 router = APIRouter(prefix="/api", tags=["live"])
@@ -60,17 +64,7 @@ def get_risk_config(
     request: Request, account_id: str = Query(default=DEFAULT_PAPER_ACCOUNT_ID)
 ) -> dict[str, Any]:
     with _sf(request)() as session:
-        cfg = get_or_create_risk_config(session, account_id)
-        return {
-            "account_id": cfg.account_id,
-            "max_order_notional": float(cfg.max_order_notional),
-            "max_position_notional": float(cfg.max_position_notional),
-            "daily_drawdown_limit_pct": float(cfg.daily_drawdown_limit_pct),
-            "symbol_whitelist": cfg.symbol_whitelist_json or [],
-            "kill_switch_active": cfg.kill_switch_active,
-            "allow_custom_scripts_live": cfg.allow_custom_scripts_live,
-            "updated_at": cfg.updated_at.isoformat(),
-        }
+        return read_risk_config_dict(session, account_id)
 
 
 @router.put("/live/risk-config")

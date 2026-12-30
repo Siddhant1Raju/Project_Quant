@@ -111,10 +111,9 @@ def _missing_local_months(
     tf: str,
     months: list[str],
 ) -> list[str]:
-    """Mirror load_candles per-month coverage: 1m partitions or direct tf partitions."""
+    """Mirror load_candles source selection: 1m partitions win globally, else direct tf."""
     one_min = _covered_months(manifest, venue, venue_symbol, "1m", months)
-    direct = _covered_months(manifest, venue, venue_symbol, tf, months)
-    source = one_min | direct
+    source = one_min if one_min else _covered_months(manifest, venue, venue_symbol, tf, months)
     return [m for m in months if m not in source]
 
 

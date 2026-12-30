@@ -81,6 +81,11 @@ export function LiveRiskOpsTab({ selectedSymbol }: LiveRiskOpsTabProps) {
     void loadAll();
   }, [selectedSymbol, loadAll]);
 
+  useEffect(() => {
+    setRiskDirty(false);
+    void loadAll(true);
+  }, [liveAccountId, loadAll]);
+
   const hasActiveRun = runs.some(
     (r) => r.status === "starting" || r.status === "running" || r.status === "stopping",
   );
@@ -90,8 +95,11 @@ export function LiveRiskOpsTab({ selectedSymbol }: LiveRiskOpsTabProps) {
     return () => window.clearInterval(id);
   }, [hasActiveRun, loadAll]);
 
+  const activeRun =
+    runs.find((r) => r.status === "starting" || r.status === "running") ?? runs[0];
   const futuresCred = creds.find((c) => c.venue === "binance_futures");
-  const activeCred = futuresCred ?? creds[0];
+  const targetVenue = activeRun?.venue ?? "binance_futures";
+  const activeCred = creds.find((c) => c.venue === targetVenue);
   const hasFuturesCred = Boolean(futuresCred);
   const normSym = selectedSymbol.toUpperCase();
   const isCryptoUsd =
@@ -263,6 +271,7 @@ export function LiveRiskOpsTab({ selectedSymbol }: LiveRiskOpsTabProps) {
               script_id: "sma_crossover",
               venue: "binance_futures",
               venue_symbol: futuresVenueSym,
+              initial_cash: 10000,
               params: { environment: "DEMO", interval: "1h" },
             })
             .then(() => loadAll())

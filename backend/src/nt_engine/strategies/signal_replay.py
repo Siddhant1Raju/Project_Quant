@@ -160,17 +160,25 @@ class SignalReplayStrategy(QuantBaseStrategy):
         expected_entry = OrderSide.BUY if exit_side == OrderSide.SELL else OrderSide.SELL
         if event.order_side != expected_entry:
             return
-        # Keep brackets armed across partial entry fills until the parent order completes.
+        # Keep brackets armed across partial entry fills until parent order completes.
         parent = self.cache.order(event.client_order_id)
-        leaves = parent.leaves_qty.as_decimal() if parent is not None else Decimal("0")
-        if leaves <= 0:
+        if parent is not None and parent.leaves_qty.as_decimal() <= 0:
             self._pending_brackets = None
-        self.cancel_all_orders(self._instrument_id)
+        for existing in list(self.cache.orders_open(instrument_id=self._instrument_id)):
+            if existing.client_order_id != event.client_order_id:
+                self.cancel_order(existing)
         qty = Quantity(abs(signed_qty), self._size_prec)
         fill_px = event.last_px.as_decimal()
         is_long = expected_entry == OrderSide.BUY
         valid_sl = sl_dec is not None and (sl_dec < fill_px if is_long else sl_dec > fill_px)
         valid_tp = tp_dec is not None and (tp_dec > fill_px if is_long else tp_dec < fill_px)
+        if sl_dec is not None and not valid_sl and event.last_qty.as_decimal() < abs(signed_qty):
+            # Later entry chunk slipped past an already-placed stop -> flatten safely.
+            self._pending_brackets = None
+            self.submit_order(
+                self.order_factory.market(self._instrument_id, exit_side, qty, reduce_only=True)
+            )
+            return
         if valid_sl and sl_dec is not None:
             self.submit_order(
                 self.order_factory.stop_market(
@@ -181,7 +189,10 @@ class SignalReplayStrategy(QuantBaseStrategy):
                     reduce_only=True,
                 )
             )
-        if valid_tp and tp_dec is not None and self._signed_position_qty() != 0:
+        if self._signed_position_qty() == 0:
+            self._pending_brackets = None
+            return
+        if valid_tp and tp_dec is not None:
             self.submit_order(
                 self.order_factory.limit(
                     self._instrument_id,

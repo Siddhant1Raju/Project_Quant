@@ -96,7 +96,6 @@ def _build_strategy(
     if script_id in BUILTIN_STRATEGY_REGISTRY:
         strat_cls, cfg_cls = BUILTIN_STRATEGY_REGISTRY[script_id]
         return strat_cls(cfg_cls(), **common_kwargs)
-
     # Custom user script: strictly AST-validated + prefix-canary checked, backtest-only replay.
     source_code = str(payload["source_code"])
     validate_strategy_ast(source_code)
@@ -110,11 +109,12 @@ def _build_strategy(
         verify_vectorized_prefix_canary(ordered_df, gen_fn, params=params)
     sig_df = gen_fn(ordered_df, params)
     if not sig_df.is_empty():
-        ts_dtype = sig_df.schema.get("ts")
-        if not isinstance(ts_dtype, pl.Datetime) or ts_dtype.time_zone is None:
+        ts_col = sig_df.schema.get("ts")
+        if not isinstance(ts_col, pl.Datetime) or ts_col.time_zone is None:
             raise ValueError(f"Script '{script_id}' must return timezone-aware 'ts' Datetime")
-        if sig_df.get_column("ts").n_unique() != sig_df.height:
-            raise ValueError(f"Script '{script_id}' returned duplicate 'ts' rows")
+        s_ts = sig_df.get_column("ts")
+        if s_ts.null_count() > 0 or s_ts.n_unique() != sig_df.height:
+            raise ValueError(f"Script '{script_id}' returned null or duplicate 'ts' values")
     ts_ns = sig_df.get_column("ts").dt.epoch("ns").to_list() if not sig_df.is_empty() else []
     sig_map = {int(ts_ns[i]): dict(row) for i, row in enumerate(sig_df.iter_rows(named=True))}
     return SignalReplayStrategy(

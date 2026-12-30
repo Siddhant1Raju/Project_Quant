@@ -155,6 +155,17 @@ def test_order_list_accumulates_exposure_and_bounds_reduce_only() -> None:
 
 def test_modify_order_limit_price_and_unknown_side_blocked() -> None:
     sf = _sf()
+
+    def _noop_modify(
+        _o: object,
+        quantity: object = None,
+        price: object = None,
+        trigger_price: object = None,
+        client_id: object = None,
+        params: object = None,
+    ) -> None:
+        return None
+
     strat = type(
         "S",
         (),
@@ -166,7 +177,7 @@ def test_modify_order_limit_price_and_unknown_side_blocked() -> None:
             "on_order_filled": staticmethod(lambda _e: None),
             "submit_order": staticmethod(lambda _o: None),
             "submit_order_list": staticmethod(lambda _l: None),
-            "modify_order": staticmethod(lambda _o, quantity=None, price=None: None),
+            "modify_order": staticmethod(_noop_modify),
         },
     )()
     attach_live_guards(
@@ -190,10 +201,18 @@ def test_modify_order_limit_price_and_unknown_side_blocked() -> None:
     )()
     with pytest.raises(RiskViolationError, match="Order notional"):
         strat.submit_order(limit_ord)
-    # modify_order enlarging quantity MUST reject.
+    # modify_order enlarging quantity MUST reject, and positional trigger_price MUST NOT crash.
     small_ord = type("O", (), {"side": "BUY", "quantity": Decimal("0.01"), "price": None})()
     with pytest.raises(RiskViolationError, match="Order notional"):
         strat.modify_order(small_ord, quantity=Decimal("1.0"), price=Decimal("50000"))
+    # trigger_price bypass on StopMarketOrder submit & positional modify_order MUST reject.
+    stop_ord = type(
+        "O", (), {"side": "BUY", "quantity": Decimal("0.01"), "trigger_price": Decimal("500000")}
+    )()
+    with pytest.raises(RiskViolationError, match="Order notional"):
+        strat.submit_order(stop_ord)
+    with pytest.raises(RiskViolationError, match="Order notional"):
+        strat.modify_order(small_ord, Decimal("0.01"), Decimal("49000"), Decimal("500000"))
     # Unrecognized side MUST fail closed.
     bad_ord = type("O", (), {"side": "BOGUS", "quantity": Decimal("0.01"), "price": None})()
     with pytest.raises(RiskViolationError, match="Unrecognized order side"):

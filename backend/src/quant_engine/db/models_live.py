@@ -13,6 +13,7 @@ from sqlalchemy import (
     Numeric,
     String,
     Text,
+    UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -42,12 +43,15 @@ class LiveOrderReconciliationRow(Base):
     """Order state machine persisted across placed -> unknown -> reconciled / canceled."""
 
     __tablename__ = "live_order_reconciliations"
+    __table_args__ = (
+        UniqueConstraint("account_id", "client_order_id", name="uq_live_reconcile_account_cid"),
+    )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id"), index=True)
     venue: Mapped[str] = mapped_column(String(32))
     venue_symbol: Mapped[str] = mapped_column(String(32), index=True)
-    client_order_id: Mapped[str] = mapped_column(String(64), unique=True)
+    client_order_id: Mapped[str] = mapped_column(String(64))
     exchange_order_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     side: Mapped[str] = mapped_column(String(8))
     order_type: Mapped[str] = mapped_column(String(16))

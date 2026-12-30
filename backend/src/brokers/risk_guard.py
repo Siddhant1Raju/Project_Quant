@@ -22,6 +22,41 @@ class RiskViolationError(ValueError):
     """Raised when an order or strategy violates pre-trade Risk Guard rules."""
 
 
+def default_risk_config_dict(account_id: str) -> dict[str, object]:
+    """Read-only default RiskGuard DTO for accounts not yet persisted in DB."""
+    return {
+        "account_id": account_id,
+        "max_order_notional": 10000.0,
+        "max_position_notional": 25000.0,
+        "daily_drawdown_limit_pct": 5.0,
+        "symbol_whitelist": [],
+        "kill_switch_active": False,
+        "allow_custom_scripts_live": False,
+        "updated_at": None,
+    }
+
+
+def read_risk_config_dict(session: Session, account_id: str) -> dict[str, object]:
+    """Read RiskGuard DTO without FK-failing for missing accounts; commits if newly seeded."""
+    existing = session.get(RiskGuardConfigRow, account_id)
+    if existing is None and session.get(AccountRow, account_id) is None:
+        return default_risk_config_dict(account_id)
+    cfg = get_or_create_risk_config(session, account_id)
+    if existing is None:
+        session.commit()
+        session.refresh(cfg)
+    return {
+        "account_id": cfg.account_id,
+        "max_order_notional": float(cfg.max_order_notional),
+        "max_position_notional": float(cfg.max_position_notional),
+        "daily_drawdown_limit_pct": float(cfg.daily_drawdown_limit_pct),
+        "symbol_whitelist": cfg.symbol_whitelist_json or [],
+        "kill_switch_active": cfg.kill_switch_active,
+        "allow_custom_scripts_live": cfg.allow_custom_scripts_live,
+        "updated_at": cfg.updated_at.isoformat(),
+    }
+
+
 def get_or_create_risk_config(session: Session, account_id: str) -> RiskGuardConfigRow:
     cfg = session.get(RiskGuardConfigRow, account_id)
     if cfg is not None:
