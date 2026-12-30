@@ -80,7 +80,7 @@ def _load_asset_session_df(
         raise ValueError(f"No daily candles available for {spec.venue}:{spec.venue_symbol}")
 
     if spec.asset_class.lower() in ("equities", "equity", "stock", "stocks", "etf"):
-        splits, divs = load_corporate_actions(data_dir, spec.venue_symbol)
+        splits, divs = load_corporate_actions(data_dir, spec.venue_symbol, venue=spec.venue)
         if splits or divs:
             df = apply_corporate_actions(df, splits, divs, mode="split_and_dividend")
 

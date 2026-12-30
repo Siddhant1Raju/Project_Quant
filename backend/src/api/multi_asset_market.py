@@ -173,7 +173,7 @@ def load_multi_asset_candles(
             df = y_res.df
             meta = _yahoo_meta(y_res, "Yahoo Equities", "NSE India (Yahoo fallback)")
 
-        splits, divs = load_corporate_actions(data_dir, venue_symbol)
+        splits, divs = load_corporate_actions(data_dir, venue_symbol, venue=venue)
         if not df.is_empty() and (splits or divs):
             df = apply_corporate_actions(df, splits, divs, mode="split_and_dividend")
         return df, meta
@@ -199,7 +199,7 @@ def load_multi_asset_candles(
             df = y_res.df
         y_meta = _yahoo_meta(y_res, "Yahoo Finance", "NSE India (Yahoo fallback)")
     if asset_class == "equities" and not df.is_empty():
-        splits, divs = load_corporate_actions(data_dir, venue_symbol)
+        splits, divs = load_corporate_actions(data_dir, venue_symbol, venue=venue)
         if splits or divs:
             df = apply_corporate_actions(df, splits, divs, mode="split_and_dividend")
     return df, y_meta

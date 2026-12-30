@@ -78,7 +78,7 @@ export function LiveRiskOpsTab({ selectedSymbol }: LiveRiskOpsTabProps) {
   }, [selectedSymbol, loadAll]);
 
   useEffect(() => {
-    setRiskDirty(false);
+    if (dirtyRef.current) return;
     void loadAll(true);
   }, [liveAccountId, loadAll]);
 

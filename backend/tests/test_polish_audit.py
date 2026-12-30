@@ -190,7 +190,112 @@ def test_funding_module_warns_on_coarse_bar_missing_mark_price() -> None:
     FundingModule._settle_up_to(fake, t0, fallback_mark=Decimal("50000.00"))  # type: ignore[arg-type]
     FundingModule._settle_up_to(fake, t_bar1, fallback_mark=Decimal("50000.00"))  # type: ignore[arg-type]
     assert len(fake.settlements) == 2
-    assert fake.missing_mark_warnings >= 1
+    assert fake.missing_mark_warnings == 2
+
+
+def test_metrics_orphan_close_does_not_drift_next_trade() -> None:
+    t0 = datetime(2025, 1, 1, tzinfo=UTC)
+    fills = (
+        FillRecord(
+            1,
+            "BTCUSDT",
+            "SELL",
+            "live_tick",
+            t0,
+            Decimal("100"),
+            Decimal("100"),
+            Decimal("5"),
+            Decimal("500"),
+            Decimal("0.5"),
+            Decimal("10"),
+            Decimal("0"),
+            None,
+            Decimal("1009.5"),
+            is_close=True,
+        ),
+        FillRecord(
+            2,
+            "BTCUSDT",
+            "BUY",
+            "bar_open",
+            t0 + timedelta(days=1),
+            Decimal("100"),
+            Decimal("100"),
+            Decimal("10"),
+            Decimal("1000"),
+            Decimal("1"),
+            Decimal("0"),
+            Decimal("10"),
+            Decimal("100"),
+            Decimal("1008.5"),
+            is_close=False,
+        ),
+        FillRecord(
+            3,
+            "BTCUSDT",
+            "SELL",
+            "bar_open",
+            t0 + timedelta(days=2),
+            Decimal("102"),
+            Decimal("102"),
+            Decimal("10"),
+            Decimal("1020"),
+            Decimal("1"),
+            Decimal("20"),
+            Decimal("0"),
+            None,
+            Decimal("1027.5"),
+            is_close=True,
+        ),
+    )
+    metrics, _ = compute_metrics(
+        [
+            (t0, Decimal("1000"), Decimal("1000")),
+            (t0 + timedelta(days=2), Decimal("1027.5"), Decimal("1027.5")),
+        ],
+        fills,
+        Decimal("1000"),
+    )
+    assert metrics.closed_trades == 2
+    assert metrics.win_rate_pct == 100.0
+
+
+def test_one_tick_slippage_coarse_tick_full_cash_does_not_go_negative() -> None:
+    import polars as pl
+
+    from nt_engine.runner import run_nautilus_backtest_df
+
+    t0 = datetime(2025, 1, 1, 0, tzinfo=UTC)
+    closes = [100.0] * 12 + [102.0] * 10 + [99.0] * 10
+    df = pl.DataFrame(
+        {
+            "ts": [t0 + timedelta(hours=i) for i in range(len(closes))],
+            "open": closes,
+            "high": [c + 0.5 for c in closes],
+            "low": [c - 0.5 for c in closes],
+            "close": closes,
+            "volume": [1000.0] * len(closes),
+        }
+    )
+    payload = {
+        "run_id": "one-tick-coarse",
+        "script_id": "sma_crossover",
+        "venue": "binance_spot",
+        "venue_symbol": "TESTUSDT",
+        "display_symbol": "TESTUSDT",
+        "base_asset": "TEST",
+        "quote_asset": "USDT",
+        "interval": "1h",
+        "tick_size": "0.1",
+        "step_size": "0.001",
+        "min_notional": "10",
+        "taker_fee_bps": "10",
+        "initial_cash": "10000",
+        "params": {"fast": 3, "slow": 6, "pct_cash": "1.0", "slippage_mode": "one_tick"},
+    }
+    res, _ = run_nautilus_backtest_df(df, payload)
+    assert len(res.state.fills) >= 1
+    assert res.metrics.final_equity > 0.0
 
 
 def test_full_cash_qty_reserves_slippage_buffer() -> None:
@@ -217,6 +322,7 @@ def test_full_cash_qty_reserves_slippage_buffer() -> None:
         _leverage=Decimal("1"),
         _taker_fee_rate=Decimal("0.001"),
         _slippage_rate=Decimal("0"),
+        _tick_size=Decimal("0"),
         _multiplier=Decimal("1"),
         _size_inc=Decimal("0.0001"),
         _size_prec=4,

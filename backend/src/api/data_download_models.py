@@ -121,8 +121,8 @@ def finalize_range_job(
                 ms.status = "skipped"
                 ms.error = "No bars returned"
                 job.skipped += 1
-    if skipped > 0 and job.skipped == 0:
-        with lock:
+    with lock:
+        if skipped > 0 and job.skipped == 0:
             job.skipped = skipped
     if written:
         sync_download_db(job, lock, data_dir, session_factory)

@@ -37,11 +37,18 @@ class DividendAction:
 
 
 def corporate_actions_path(data_dir: Path, symbol: str, *, venue: str | None = None) -> Path:
-    sym = symbol.strip().upper()
+    root = (data_dir / "corporate_actions").resolve()
+    sym = symbol.strip().upper().replace("/", "_").replace("\\", "_").replace("..", "")
+    if not sym:
+        raise ValueError("Corporate actions symbol must not be empty")
     if venue:
-        v = venue.strip().lower().replace("/", "_")
-        return data_dir / "corporate_actions" / v / f"{sym}.json"
-    return data_dir / "corporate_actions" / f"{sym}.json"
+        v = venue.strip().lower().replace("/", "_").replace("\\", "_").replace("..", "")
+        path = (root / v / f"{sym}.json").resolve()
+    else:
+        path = (root / f"{sym}.json").resolve()
+    if not path.is_relative_to(root):
+        raise ValueError(f"Invalid corporate actions path for {venue}:{symbol}")
+    return path
 
 
 def save_corporate_actions(

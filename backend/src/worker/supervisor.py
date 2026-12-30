@@ -110,7 +110,7 @@ def _build_job_payload(session: Session, job: ClaimedJob, data_dir: Path) -> dic
         "step_size": str(inst.step_size),
         "min_notional": str(inst.min_notional),
         "taker_fee_bps": str(inst.taker_fee_bps),
-        "slippage_bps": str(job.params_json.get("slippage_bps", "0")),
+        "slippage_bps": "0",
         "initial_cash": str(job.params_json.get("initial_cash", "10000")),
         "enforce_universe": bool(job.params_json.get("enforce_universe", True)),
     }

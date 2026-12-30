@@ -201,6 +201,7 @@ export function PythonScriptModal({
           onChange={(e) => {
             setSource(e.target.value);
             setAstOk(false);
+            setAstBuiltin(false);
           }}
           rows={12}
           spellCheck={false}

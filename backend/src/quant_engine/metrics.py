@@ -96,6 +96,9 @@ def _net_closing_pnls(fills: tuple[FillRecord, ...]) -> list[float]:
         signed = f.qty if f.side == "BUY" else -f.qty
         prev = open_qty.get(sym, Decimal("0"))
         fee_pool = unalloc_fee.get(sym, Decimal("0"))
+        if f.is_close and prev == 0:
+            net_closes.append(float(f.realized_pnl - f.fee))
+            continue
         if f.is_close or (prev != 0 and prev * signed < 0):
             abs_prev = abs(prev)
             closed = min(f.qty, abs_prev) if abs_prev > 0 else f.qty

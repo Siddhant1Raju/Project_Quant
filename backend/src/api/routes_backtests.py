@@ -231,7 +231,8 @@ def submit_backtest(body: CreateBacktestRequest, request: Request) -> dict[str, 
             venue=venue,
             fee_slippage_model={
                 "taker_fee_bps": taker_fee_bps,
-                "slippage_bps": str(body.params.get("slippage_bps", "0")),
+                "slippage_bps": "0",
+                "slippage_mode": str(body.params.get("slippage_mode", "none")),
             },
             artifact_dir=str(data_dir / "backtests" / run_id),
         )

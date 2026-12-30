@@ -52,6 +52,7 @@ def run_research_payload(payload: dict[str, Any]) -> dict[str, Any]:
             else []
         )
         initial_cash = float(eq_vals[0]) if eq_vals else float(params.get("initial_cash", 10_000.0))
+        base_slip = float(params.get("base_slippage_bps", 0.0))
         result = run_monte_carlo(
             method=str(params.get("method", "trade_reshuffle")),
             num_paths=int(params.get("num_paths", 1000)),
@@ -61,6 +62,7 @@ def run_research_payload(payload: dict[str, Any]) -> dict[str, Any]:
             period_returns=period_returns,
             block_size=int(params.get("block_size", 5)),
             trades=trades,
+            base_slippage_bps=base_slip,
         )
     elif job_type == "efficient_frontier":
         venue = str(payload.get("venue", "binance_spot"))

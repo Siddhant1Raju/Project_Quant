@@ -222,7 +222,7 @@ def run_dated_futures_roll_backtest(
             trader_id=TraderId("FUTURES-ROLL-001"),
             logging=LoggingConfig(log_level="ERROR"),
             data_engine=DataEngineConfig(),
-            risk_engine=RiskEngineConfig(bypass=True),
+            risk_engine=RiskEngineConfig(bypass=False),
             exec_engine=ExecEngineConfig(),
             run_analysis=False,
         )

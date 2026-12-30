@@ -121,7 +121,7 @@ def compute_slippage_sensitivity(
     trades: Sequence[dict[str, Any]],
     *,
     initial_cash: float = 10_000.0,
-    base_slippage_bps: float = 1.0,
+    base_slippage_bps: float = 0.0,
     grid_bps: Sequence[float] = DEFAULT_SLIPPAGE_GRID_BPS,
 ) -> list[dict[str, float]]:
     """Evaluate strategy equity & drawdown across adverse slippage_bps scenarios."""
@@ -190,6 +190,7 @@ def run_monte_carlo(
     period_returns: Sequence[float] | None = None,
     block_size: int = 5,
     trades: Sequence[dict[str, Any]] | None = None,
+    base_slippage_bps: float = 0.0,
     slippage_grid_bps: Sequence[float] = DEFAULT_SLIPPAGE_GRID_BPS,
     ruin_threshold_pct: float = 50.0,
 ) -> dict[str, Any]:
@@ -230,6 +231,7 @@ def run_monte_carlo(
         compute_slippage_sensitivity(
             list(trades or []),
             initial_cash=float(initial_cash),
+            base_slippage_bps=base_slippage_bps,
             grid_bps=slippage_grid_bps,
         )
         if trades is not None or method == "slippage_sensitivity"

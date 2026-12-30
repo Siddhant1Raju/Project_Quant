@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -18,6 +19,7 @@ from brokers.credentials import decrypt_credentials, mask_api_key, store_broker_
 from brokers.risk_guard import get_or_create_risk_config, read_risk_config_dict
 from quant_engine.db.models import AccountRow, BrokerCredentialRow, LiveOrderReconciliationRow
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api", tags=["live"])
 
 
@@ -179,9 +181,13 @@ def emergency_kill_all(body: KillAllRequest, request: Request) -> dict[str, Any]
 
     stopped_count = 0
     if hasattr(request.app.state, "live_supervisor"):
-        stopped_count = int(
-            request.app.state.live_supervisor.request_stop_for_account(body.account_id)
-        )
+        try:
+            stopped_count = int(
+                request.app.state.live_supervisor.request_stop_for_account(body.account_id)
+            )
+        except Exception:
+            logger.exception("Kill-all committed DB flag but failed signaling live_supervisor")
+            stopped_count = 0
     return {
         "kill_switch_active": True,
         "node_notified": stopped_count > 0,

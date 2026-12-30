@@ -80,6 +80,7 @@ def _build_strategy(
     multiplier = (
         mult_raw.as_decimal() if hasattr(mult_raw, "as_decimal") else Decimal(str(mult_raw))
     )
+    one_tick_slip = params.get("slippage_mode") == "one_tick"
     common_kwargs: dict[str, Any] = {
         "venue": venue,
         "instrument_id": instrument.id,
@@ -91,6 +92,7 @@ def _build_strategy(
         "taker_fee_rate": taker_fee_rate,
         "leverage": leverage,
         "multiplier": multiplier,
+        "tick_size": instrument.price_increment.as_decimal() if one_tick_slip else Decimal("0"),
         "params": params,
     }
 

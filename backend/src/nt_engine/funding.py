@@ -174,7 +174,9 @@ class FundingModule(SimulationModule):  # type: ignore[misc]
             if mark_px is None:
                 continue
             settled_in_bar += 1
-            if event.mark_price is None and (is_coarse or settled_in_bar > 1):
+            if event.mark_price is None and (
+                is_coarse or settled_in_bar > 1 or (ts_now - event.ts_ns) > _EIGHT_HOURS_NS
+            ):
                 self.missing_mark_warnings += 1
                 logger.warning(
                     "FundingModule %s: coarse bar (>8h) missing mark_price for event ts_ns=%d; "

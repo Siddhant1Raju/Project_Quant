@@ -240,11 +240,14 @@ def ingest_alpaca_symbol(body: AlpacaIngestRequest, request: Request) -> dict[st
 
 
 @router.get("/corporate-actions/{symbol}")
-def get_corporate_actions(symbol: str, request: Request) -> dict[str, Any]:
+def get_corporate_actions(
+    symbol: str, request: Request, venue: str | None = Query(default=None)
+) -> dict[str, Any]:
     sym = symbol.strip().upper()
-    splits, divs = load_corporate_actions(_data_dir(request), sym)
+    splits, divs = load_corporate_actions(_data_dir(request), sym, venue=venue)
     return {
         "symbol": sym,
+        **({"venue": venue} if venue else {}),
         "splits": [
             {
                 "ex_date": s.ex_date.isoformat(),
@@ -259,7 +262,10 @@ def get_corporate_actions(symbol: str, request: Request) -> dict[str, Any]:
 
 @router.put("/corporate-actions/{symbol}")
 def put_corporate_actions(
-    symbol: str, body: CorporateActionsRequest, request: Request
+    symbol: str,
+    body: CorporateActionsRequest,
+    request: Request,
+    venue: str | None = Query(default=None),
 ) -> dict[str, Any]:
     sym = symbol.strip().upper()
     splits = [
@@ -267,8 +273,14 @@ def put_corporate_actions(
         for s in body.splits
     ]
     divs = [DividendAction(ex_date=d.ex_date, amount=d.amount) for d in body.dividends]
-    path = save_corporate_actions(_data_dir(request), sym, splits, divs)
-    return {"symbol": sym, "splits": len(splits), "dividends": len(divs), "path": str(path)}
+    path = save_corporate_actions(_data_dir(request), sym, splits, divs, venue=venue)
+    return {
+        "symbol": sym,
+        **({"venue": venue} if venue else {}),
+        "splits": len(splits),
+        "dividends": len(divs),
+        "path": str(path),
+    }
 
 
 @router.get("/quotes")
