@@ -24,6 +24,11 @@ dependencies = [
   "uvicorn[standard]>=0.32.0",
 ]
 
+[project.optional-dependencies]
+ibkr = [
+  "nautilus_trader[ib]==1.231.0",
+]
+
 [dependency-groups]
 dev = [
   "hypothesis>=6.112.0",

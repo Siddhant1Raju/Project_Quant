@@ -1,6 +1,6 @@
 # Multi-Asset Design Gate — Project Quant (Phase 4)
 
-> **Status**: Phase 4A (`Equity` + `DividendModule`) & Phase 4B (`FuturesContract` + venues `cme`/`comex`/`nymex` + `runner.py` `StandardMarginModel` + `futures_roll_exec.py` unadjusted execution-roll replay + `rollover.py` + `cme_calendar.py` + multiplier-aware `RiskGuard`/`live_guard`/`live_node`) implemented; Phase 4C (IBKR live adapter) pending.
+> **Status**: Phase 4A (`Equity` + `DividendModule`), Phase 4B (`FuturesContract` + `cme`/`comex`/`nymex` + `runner.py` + `futures_roll_exec.py` + `rollover.py` + `cme_calendar.py` + multiplier `RiskGuard`), and Phase 4C wrapper/extra (`backend/pyproject.toml` optional `ibkr` extra pinning `nautilus_trader[ib]==1.231.0`, `nt_engine/adapters/ibkr.py`, client_id allocator, `(venue, account_code)` account isolation) implemented. Paper IB Gateway (`4002`) smoke test & `live_node.py` IBKR dispatch pending live Gateway credentials.
 > **Prerequisite**: NautilusTrader `1.231.0` migration Phases 1, 1.5, 2, and 3 complete on `main` (`025101d`).
 > **Phase 3.5 note**: Legacy manual Binance REST (`brokers/binance_live.py`, `binance_signing.py`, manual `/api/live/orders` & `/api/live/reconcile`) stays until the §10.6 DEMO/testnet smoke test has run cleanly.
 
@@ -109,7 +109,7 @@ Decision: **keep Project Quant's Parquet lake as the single backtest store** —
 2. **Phase 4B — Futures Contracts & Rollover (`FuturesContract`)** *(done)*:
    - Added `build_futures_contract(...)` (with `margin_init`/`margin_maint`/`exchange` validation), `cme`/`comex`/`nymex` venue mapping (`nt_engine/venues.py`, `instruments.py:build_instrument_from_payload`), `runner.py` `StandardMarginModel` + whole-contract `MARGIN` wiring (plus `SignalReplayStrategy` `allow_short`/`None` signal support), `nt_engine/rollover.py` (schedule + case-insensitive live alerts + Panama/ratio signal stitching with `max_roll_gap` & UTC/positive-price guards), `nt_engine/futures_roll_exec.py` (unadjusted close-old/open-new execution-replay rollover), and CME Globex calendar rules in `data/cme_calendar.py`.
    - Multiplier-aware `RiskGuard` (`brokers/risk_guard.py`, rejecting `multiplier <= 0`, including `compute_live_position_notional`) + `nt_engine/live_guard.py` (`validate_live_order`, `validate_live_order_list`, `attach_live_guards`) + `nt_engine/live_node.py`.
-3. **Phase 4C — IBKR Live Adapter (gated on `ibapi` optional extra + paper Gateway)**:
-   - `nt_engine/adapters/ibkr.py` wrapping `InteractiveBrokersDataClientConfig` / `ExecClientConfig`.
-   - Per-run `client_id` allocator & `(venue, account_code)` live accounts.
-   - Paper Gateway smoke test (connect → contract load → bar warmup → paper order → kill-switch → `kill -9` reconcile).
+3. **Phase 4C — IBKR Live Adapter** *(wrapper/extra done; paper Gateway `4002` smoke test pending)*:
+   - Added optional `[project.optional-dependencies] ibkr = ["nautilus_trader[ib]==1.231.0"]` in `backend/pyproject.toml` (pins upstream `nautilus-ibapi==10.45.1`, `protobuf==5.29.6`, `defusedxml`).
+   - Added `nt_engine/adapters/ibkr.py` (`resolve_ibkr_connection` paper `4002` default + `IBKR_MODE=live` opt-in & port/mode cross-check, `allocate_ibkr_client_id` contiguous band allocator, `resolve_live_account_id` / `ensure_ibkr_account_row` per `(venue, account_code)`, lazy `build_ibkr_node_configs` wrapping `InteractiveBrokers{Data,Exec,InstrumentProvider}Config`).
+   - Remaining: wire `ibkr` branch into `live_node.py` and run paper Gateway smoke test (connect → contract load → bar warmup → paper order → kill-switch → `kill -9` reconcile).
