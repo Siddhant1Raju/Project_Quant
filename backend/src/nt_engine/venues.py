@@ -6,8 +6,9 @@ from collections.abc import Mapping
 from typing import Any
 
 PHASE4A_EQUITY_VENUES: frozenset[str] = frozenset({"alpaca_stocks", "yahoo"})
+PHASE4B_FUTURES_VENUES: frozenset[str] = frozenset({"cme", "comex", "nymex"})
 SUPPORTED_BACKTEST_VENUES: frozenset[str] = frozenset(
-    {"binance_spot", "binance_futures", "alpaca_stocks", "yahoo"}
+    {"binance_spot", "binance_futures", "alpaca_stocks", "yahoo", "cme", "comex", "nymex"}
 )
 PHASE1_SUPPORTED_VENUES: frozenset[str] = SUPPORTED_BACKTEST_VENUES
 
@@ -16,6 +17,9 @@ _REPO_TO_NT_VENUE: dict[str, str] = {
     "binance_futures": "BINANCE",
     "alpaca_stocks": "ALPACA",
     "yahoo": "YAHOO",
+    "cme": "CME",
+    "comex": "COMEX",
+    "nymex": "NYMEX",
     "dukascopy": "DUKASCOPY",
     "custom_upload": "CUSTOM",
     "mt5": "MT5",
@@ -26,6 +30,9 @@ _VENUE_DEFAULT_QUOTE: dict[str, str] = {
     "binance_futures": "USDT",
     "alpaca_stocks": "USD",
     "yahoo": "USD",
+    "cme": "USD",
+    "comex": "USD",
+    "nymex": "USD",
     "dukascopy": "USD",
     "custom_upload": "USD",
     "mt5": "USD",
@@ -41,8 +48,13 @@ def venue_to_nt(venue: str) -> str:
 
 
 def is_futures_venue(venue: str) -> bool:
-    """Return True when the venue uses perpetual/margin accounting."""
+    """Return True when the venue uses perpetual/margin accounting (Binance USD-M)."""
     return venue.strip().lower() == "binance_futures"
+
+
+def is_dated_futures_venue(venue: str) -> bool:
+    """Return True when the venue uses dated FuturesContract MARGIN accounting."""
+    return venue.strip().lower() in PHASE4B_FUTURES_VENUES
 
 
 def is_equity_venue(venue: str) -> bool:

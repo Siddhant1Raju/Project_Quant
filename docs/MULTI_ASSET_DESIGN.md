@@ -1,6 +1,6 @@
 # Multi-Asset Design Gate — Project Quant (Phase 4)
 
-> **Status**: Phase 4A (`Equity` + `DividendModule`) implemented; Phase 4B primitives/libraries implemented (`build_futures_contract`, `rollover.py`, `cme_calendar.py`, multiplier-aware `RiskGuard`/`live_guard`/`live_node` — venue, `runner.py`, execution-roll, and `LiveRiskEngineConfig` wiring pending); Phase 4C (IBKR live adapter) pending.
+> **Status**: Phase 4A (`Equity` + `DividendModule`) & Phase 4B (`FuturesContract` + venues `cme`/`comex`/`nymex` + `runner.py` `StandardMarginModel` + `futures_roll_exec.py` unadjusted execution-roll replay + `rollover.py` + `cme_calendar.py` + multiplier-aware `RiskGuard`/`live_guard`/`live_node`) implemented; Phase 4C (IBKR live adapter) pending.
 > **Prerequisite**: NautilusTrader `1.231.0` migration Phases 1, 1.5, 2, and 3 complete on `main` (`025101d`).
 > **Phase 3.5 note**: Legacy manual Binance REST (`brokers/binance_live.py`, `binance_signing.py`, manual `/api/live/orders` & `/api/live/reconcile`) stays until the §10.6 DEMO/testnet smoke test has run cleanly.
 
@@ -106,8 +106,8 @@ Decision: **keep Project Quant's Parquet lake as the single backtest store** —
    - Add `build_equity(...)` in `nt_engine/instruments.py`, multiplier/precision-safe sizing & `Money` quantum.
    - Add `DividendModule(SimulationModule)` reusing `corporate_actions.py`.
    - Backtest tests on local `AAPL` / `RELIANCE.NS` fixtures.
-2. **Phase 4B — Futures Contracts & Rollover (`FuturesContract`)** *(primitives done; venue/`runner.py`/execution-roll wiring pending)*:
-   - Added `build_futures_contract(...)` (with `margin_init`/`margin_maint`/`exchange` validation), `nt_engine/rollover.py` (schedule + case-insensitive live alerts + Panama/ratio signal stitching with `max_roll_gap` & UTC/positive-price guards), and CME Globex calendar rules in `data/cme_calendar.py` (trade-date holidays, 13:00 ET early halts, Sat/Sun→Mon rollover).
+2. **Phase 4B — Futures Contracts & Rollover (`FuturesContract`)** *(done)*:
+   - Added `build_futures_contract(...)` (with `margin_init`/`margin_maint`/`exchange` validation), `cme`/`comex`/`nymex` venue mapping (`nt_engine/venues.py`, `instruments.py:build_instrument_from_payload`), `runner.py` `StandardMarginModel` + whole-contract `MARGIN` wiring (plus `SignalReplayStrategy` `allow_short`/`None` signal support), `nt_engine/rollover.py` (schedule + case-insensitive live alerts + Panama/ratio signal stitching with `max_roll_gap` & UTC/positive-price guards), `nt_engine/futures_roll_exec.py` (unadjusted close-old/open-new execution-replay rollover), and CME Globex calendar rules in `data/cme_calendar.py`.
    - Multiplier-aware `RiskGuard` (`brokers/risk_guard.py`, rejecting `multiplier <= 0`, including `compute_live_position_notional`) + `nt_engine/live_guard.py` (`validate_live_order`, `validate_live_order_list`, `attach_live_guards`) + `nt_engine/live_node.py`.
 3. **Phase 4C — IBKR Live Adapter (gated on `ibapi` optional extra + paper Gateway)**:
    - `nt_engine/adapters/ibkr.py` wrapping `InteractiveBrokersDataClientConfig` / `ExecClientConfig`.

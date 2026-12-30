@@ -11,7 +11,11 @@ from typing import Any
 import polars as pl
 from nautilus_trader.backtest.config import BacktestEngineConfig
 from nautilus_trader.backtest.engine import BacktestEngine
-from nautilus_trader.backtest.models import LeveragedMarginModel, MakerTakerFeeModel
+from nautilus_trader.backtest.models import (
+    LeveragedMarginModel,
+    MakerTakerFeeModel,
+    StandardMarginModel,
+)
 from nautilus_trader.config import (
     DataEngineConfig,
     ExecEngineConfig,
@@ -32,6 +36,7 @@ from nt_engine.strategies.base import QuantBaseStrategy
 from nt_engine.strategies.signal_replay import SignalReplayConfig, SignalReplayStrategy
 from nt_engine.venues import (
     assert_phase1_venue_supported,
+    is_dated_futures_venue,
     is_equity_venue,
     is_futures_venue,
     quote_currency_for_payload,
@@ -44,13 +49,6 @@ from quant_engine.data.futures_brackets import futures_symbol_dir
 from quant_engine.metrics import compute_metrics
 from quant_sdk.canary import verify_vectorized_prefix_canary
 from quant_sdk.safety import validate_strategy_ast
-
-
-def _signals_df_to_map(sig_df: pl.DataFrame) -> dict[int, dict[str, Any]]:
-    if sig_df.is_empty():
-        return {}
-    ts_ns = sig_df.get_column("ts").dt.epoch("ns").to_list()
-    return {int(ts_ns[i]): dict(row) for i, row in enumerate(sig_df.iter_rows(named=True))}
 
 
 def _build_strategy(
@@ -66,16 +64,18 @@ def _build_strategy(
     params: dict[str, Any],
 ) -> QuantBaseStrategy:
     script_id = str(payload["script_id"])
+    venue_str = str(payload["venue"])
     if not is_futures and bool(params.get("allow_short", False)):
         raise ValueError("allow_short=True is only supported on futures/MARGIN venues")
+    whole_lot = is_equity_venue(venue_str) or is_dated_futures_venue(venue_str)
     size_inc = (
         Decimal(max(1, int(Decimal(strip_decimal_zeros(str(payload["step_size"]))))))
-        if is_equity_venue(str(payload["venue"]))
+        if whole_lot
         else Decimal(strip_decimal_zeros(str(payload["step_size"])))
     )
     min_notional = Decimal(str(payload["min_notional"]))
     taker_fee_rate = Decimal(
-        str(payload.get("taker_fee_bps", "0" if is_equity_venue(str(payload["venue"])) else "10"))
+        str(payload.get("taker_fee_bps", "0" if whole_lot else "10"))
     ) / Decimal("10000")
     mult_raw = getattr(instrument, "multiplier", Decimal("1"))
     multiplier = (
@@ -112,9 +112,11 @@ def _build_strategy(
     if ordered_df.height >= 25:
         verify_vectorized_prefix_canary(ordered_df, gen_fn, params=params)
     sig_df = gen_fn(ordered_df, params)
+    ts_ns = sig_df.get_column("ts").dt.epoch("ns").to_list() if not sig_df.is_empty() else []
+    sig_map = {int(ts_ns[i]): dict(row) for i, row in enumerate(sig_df.iter_rows(named=True))}
     return SignalReplayStrategy(
         SignalReplayConfig(),
-        signal_map=_signals_df_to_map(sig_df),
+        signal_map=sig_map,
         price_precision=instrument.price_precision,
         **common_kwargs,
     )
@@ -136,6 +138,8 @@ def run_nautilus_backtest_df(
     venue_str = str(payload["venue"])
     assert_phase1_venue_supported(venue_str)
     is_futures = is_futures_venue(venue_str)
+    is_dated = is_dated_futures_venue(venue_str)
+    is_margin = is_futures or is_dated
     is_equity = is_equity_venue(venue_str)
     params = dict(payload.get("params", {}))
     initial_cash = Decimal(str(payload.get("initial_cash", "10000")))
@@ -188,23 +192,23 @@ def run_nautilus_backtest_df(
         )
     )
     try:
-        # Spot CurrencyPair requires multi-currency CASH (base_currency=None);
-        # Equity & CryptoPerpetual use single-currency accounts.
+        margin_mod = (
+            StandardMarginModel() if is_dated else (LeveragedMarginModel() if is_futures else None)
+        )
         engine.add_venue(
             venue=venue,
             oms_type=OmsType.NETTING,
-            account_type=AccountType.MARGIN if is_futures else AccountType.CASH,
+            account_type=AccountType.MARGIN if is_margin else AccountType.CASH,
             starting_balances=[Money(initial_cash, quote_ccy)],
-            base_currency=quote_ccy if (is_futures or is_equity) else None,
+            base_currency=quote_ccy if (is_margin or is_equity) else None,
             default_leverage=Decimal(str(params.get("leverage", 5))) if is_futures else None,
-            margin_model=LeveragedMarginModel() if is_futures else None,
+            margin_model=margin_mod,
             fee_model=MakerTakerFeeModel(),
             book_type=BookType.L1_MBP,
             bar_execution=True,
             bar_adaptive_high_low_ordering=False,
             modules=modules or None,
         )
-        # 2. Instrument + bars at exact instrument precisions.
         engine.add_instrument(instrument)
         bar_type, bars = df_to_nautilus_bars_for_interval(
             df,
@@ -214,9 +218,11 @@ def run_nautilus_backtest_df(
             instrument.size_precision,
         )
         engine.add_data(bars)
-
-        leverage = Decimal(str(params.get("leverage", 5))) if is_futures else Decimal("1")
-        # 3. Strategy + run.
+        leverage = (
+            Decimal(str(params.get("leverage", 5)))
+            if is_futures
+            else (Decimal(str(params.get("leverage", 1))) if is_dated else Decimal("1"))
+        )
         strategy = _build_strategy(
             payload,
             df,
@@ -225,7 +231,7 @@ def run_nautilus_backtest_df(
             bar_type=bar_type,
             quote_currency=quote_code,
             leverage=leverage,
-            is_futures=is_futures,
+            is_futures=is_margin,
             params=params,
         )
         engine.add_strategy(strategy)
@@ -279,19 +285,11 @@ def run_nautilus_backtest(payload: dict[str, Any]) -> BacktestResult:
     dividends: list[DividendAction] | None = None
     if is_futures_venue(venue):
         fdir = futures_symbol_dir(data_dir, venue_symbol)
-        funding_df = (
-            pl.read_parquet(fdir / "funding.parquet")
-            if (fdir / "funding.parquet").exists()
-            else None
-        )
-        mark_df = (
-            pl.read_parquet(fdir / "mark_candles.parquet")
-            if (fdir / "mark_candles.parquet").exists()
-            else None
-        )
+        fp, mp = fdir / "funding.parquet", fdir / "mark_candles.parquet"
+        funding_df = pl.read_parquet(fp) if fp.exists() else None
+        mark_df = pl.read_parquet(mp) if mp.exists() else None
     elif is_equity_venue(venue):
         dividends = load_symbol_dividends(data_dir, venue_symbol)
-
     result, _strategy = run_nautilus_backtest_df(
         df, payload, funding_df=funding_df, mark_df=mark_df, dividends=dividends
     )

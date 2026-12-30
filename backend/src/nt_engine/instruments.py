@@ -16,6 +16,7 @@ from nt_engine.venues import (
     assert_phase1_venue_supported,
     assert_yahoo_equity_asset_class,
     base_asset_for_payload,
+    is_dated_futures_venue,
     is_equity_venue,
     is_futures_venue,
     quote_currency_for_payload,
@@ -234,11 +235,34 @@ def build_instrument_from_payload(
     *,
     margin_maint: Decimal = Decimal("0.005"),
     ts_ns: int = 0,
-) -> CryptoPerpetual | CurrencyPair | Equity:
+) -> CryptoPerpetual | CurrencyPair | Equity | FuturesContract:
     """Build a Nautilus instrument from a worker job payload."""
     venue = str(payload["venue"])
     assert_phase1_venue_supported(venue)
     assert_yahoo_equity_asset_class(venue, payload.get("asset_class"))
+    if is_dated_futures_venue(venue):
+        if "expiration_ns" not in payload:
+            raise ValueError(f"Dated futures payload for '{venue}' requires 'expiration_ns'")
+        code = str(payload["venue_symbol"])
+        lot = max(1, int(Decimal(strip_decimal_zeros(str(payload.get("step_size", "1"))))))
+        return build_futures_contract(
+            contract_code=code,
+            exchange=venue_to_nt(venue),
+            underlying=str(payload.get("underlying") or payload.get("base_asset") or code[:2]),
+            asset_class=str(
+                payload.get("asset_class") or ("fx" if venue.lower() == "cme" else "commodity")
+            ),
+            currency=quote_currency_for_payload(payload),
+            tick_size=Decimal(str(payload["tick_size"])),
+            multiplier=Decimal(str(payload.get("multiplier", "1"))),
+            activation_ns=int(payload.get("activation_ns", 0)),
+            expiration_ns=int(payload["expiration_ns"]),
+            lot_size=lot,
+            fee_bps=Decimal(str(payload.get("taker_fee_bps", "0"))),
+            margin_init=Decimal(str(payload.get("margin_init", "0.05"))),
+            margin_maint=Decimal(str(payload.get("margin_maint", "0.025"))),
+            ts_ns=ts_ns,
+        )
     spec = SimpleInstrumentSpec(
         venue=venue,
         venue_symbol=str(payload["venue_symbol"]),

@@ -72,6 +72,7 @@ class SignalReplayStrategy(QuantBaseStrategy):
         self._price_prec = price_precision
         cfg = params or {}
         self.pct_cash = Decimal(str(cfg.get("pct_cash", config.pct_cash)))
+        self.allow_short = bool(cfg.get("allow_short", False))
         self._pending_brackets: tuple[Decimal | None, Decimal | None] | None = None
 
     def on_bar(self, bar: Bar) -> None:
@@ -81,11 +82,20 @@ class SignalReplayStrategy(QuantBaseStrategy):
         row = self._signal_map.get(int(bar.ts_event))
         if row is None:
             return
-        sig = int(row.get("signal", 0))
+        sig_raw = row.get("signal")
+        sig = 0 if sig_raw is None else int(sig_raw)
         signed_qty = self._signed_position_qty()
         price = bar.close.as_decimal()
 
-        if sig == 1 and signed_qty == 0:
+        if sig == 1 and signed_qty < 0:
+            self._pending_brackets = None
+            self.cancel_all_orders(self._instrument_id)
+            close_qty = Quantity(abs(signed_qty), self._size_prec)
+            self._note_signal("BUY")
+            self.submit_order(
+                self.order_factory.market(self._instrument_id, OrderSide.BUY, close_qty)
+            )
+        elif sig == 1 and signed_qty == 0:
             qty = self._calc_affordable_qty(price, self.pct_cash)
             if qty is not None:
                 self.cancel_all_orders(self._instrument_id)
@@ -107,6 +117,15 @@ class SignalReplayStrategy(QuantBaseStrategy):
             self.submit_order(
                 self.order_factory.market(self._instrument_id, OrderSide.SELL, close_qty)
             )
+        elif sig == -1 and signed_qty == 0 and self.allow_short:
+            qty = self._calc_affordable_qty(price, self.pct_cash)
+            if qty is not None:
+                self.cancel_all_orders(self._instrument_id)
+                self._pending_brackets = None
+                self._note_signal("SELL")
+                self.submit_order(
+                    self.order_factory.market(self._instrument_id, OrderSide.SELL, qty)
+                )
 
     def on_order_filled(self, event: Any) -> None:
         super().on_order_filled(event)
