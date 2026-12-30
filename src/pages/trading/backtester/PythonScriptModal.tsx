@@ -51,22 +51,26 @@ export function PythonScriptModal({
   onDeleted,
 }: PythonScriptModalProps) {
   const existing = scripts.find((s) => s.id === selectedScriptId);
+  const initialBuiltin = Boolean(existing?.is_builtin);
   const [editingId, setEditingId] = useState<string | null>(
     existing && !existing.is_builtin ? existing.id : null,
   );
   const [name, setName] = useState(
-    existing && !existing.is_builtin ? existing.name : "Custom Crossover",
+    existing ? (existing.is_builtin ? `${existing.name} (Read-Only)` : existing.name) : "Custom Crossover",
   );
   const [description, setDescription] = useState(
-    existing && !existing.is_builtin ? existing.description : "Vectorized Polars Spot strategy",
+    existing ? existing.description : "Vectorized Polars Spot strategy",
   );
   const [source, setSource] = useState(
-    existing && !existing.is_builtin ? existing.source_code || STARTER_STRATEGY : STARTER_STRATEGY,
+    existing ? existing.source_code || STARTER_STRATEGY : STARTER_STRATEGY,
   );
-  const [viewedBuiltinId, setViewedBuiltinId] = useState<string | null>(null);
+  const [viewedBuiltinId, setViewedBuiltinId] = useState<string | null>(
+    initialBuiltin && existing ? existing.id : null,
+  );
   const viewingBuiltin = viewedBuiltinId !== null;
   const [astErrors, setAstErrors] = useState<string[]>([]);
   const [astOk, setAstOk] = useState(false);
+  const [astBuiltin, setAstBuiltin] = useState(false);
   const [saving, setSaving] = useState(false);
 
   if (!isOpen) return null;
@@ -79,13 +83,16 @@ export function PythonScriptModal({
     setSource(s.source_code || STARTER_STRATEGY);
     setAstErrors([]);
     setAstOk(false);
+    setAstBuiltin(false);
   };
 
   const handleValidate = async () => {
     try {
-      const res = await backtestApi.validateScript(source);
+      const targetId = viewedBuiltinId ?? editingId ?? undefined;
+      const res = await backtestApi.validateScript(source, targetId);
       setAstErrors(res.errors);
       setAstOk(res.valid);
+      setAstBuiltin(Boolean(res.builtin));
     } catch (err) {
       toast.error("Validation Failed", err instanceof Error ? err.message : "Error");
     }
@@ -165,6 +172,7 @@ export function PythonScriptModal({
               setSource(STARTER_STRATEGY);
               setAstErrors([]);
               setAstOk(false);
+              setAstBuiltin(false);
             }}
             className="h-6 px-2 text-xs"
           >
@@ -219,7 +227,10 @@ export function PythonScriptModal({
 
         {astOk && astErrors.length === 0 && (
           <div className="text-xs text-buy flex items-center gap-1">
-            <Check className="h-3.5 w-3.5" /> AST allowlist & generate_signals check passed.
+            <Check className="h-3.5 w-3.5" />{" "}
+            {astBuiltin
+              ? "Built-in vetted script hash verified."
+              : "AST allowlist & generate_signals check passed."}
           </div>
         )}
 
@@ -232,12 +243,7 @@ export function PythonScriptModal({
             <span />
           )}
           <div className="flex items-center gap-2">
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={viewingBuiltin}
-              onClick={handleValidate}
-            >
+            <Button size="sm" variant="outline" onClick={handleValidate}>
               Validate AST
             </Button>
             <Button

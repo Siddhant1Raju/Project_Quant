@@ -34,7 +34,7 @@ def annualization_days(asset_class: str) -> float:
     ac = asset_class.strip().lower()
     if ac in ("equities", "equity", "stock", "stocks", "etf"):
         return 252.0
-    if ac in ("forex", "fx", "cfd"):
+    if ac in ("forex", "fx", "cfd", "commodity", "commodities", "futures"):
         return 260.0
     return 365.0
 

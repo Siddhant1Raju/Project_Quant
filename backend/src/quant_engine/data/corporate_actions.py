@@ -36,8 +36,12 @@ class DividendAction:
     amount: float
 
 
-def corporate_actions_path(data_dir: Path, symbol: str) -> Path:
-    return data_dir / "corporate_actions" / f"{symbol.strip().upper()}.json"
+def corporate_actions_path(data_dir: Path, symbol: str, *, venue: str | None = None) -> Path:
+    sym = symbol.strip().upper()
+    if venue:
+        v = venue.strip().lower().replace("/", "_")
+        return data_dir / "corporate_actions" / v / f"{sym}.json"
+    return data_dir / "corporate_actions" / f"{sym}.json"
 
 
 def save_corporate_actions(
@@ -45,11 +49,14 @@ def save_corporate_actions(
     symbol: str,
     splits: Sequence[SplitAction],
     dividends: Sequence[DividendAction],
+    *,
+    venue: str | None = None,
 ) -> Path:
-    path = corporate_actions_path(data_dir, symbol)
+    path = corporate_actions_path(data_dir, symbol, venue=venue)
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "symbol": symbol.strip().upper(),
+        **({"venue": venue.strip().lower()} if venue else {}),
         "splits": [
             {**asdict(s), "ex_date": s.ex_date.isoformat()}
             for s in sorted(splits, key=lambda x: x.ex_date)
@@ -66,9 +73,11 @@ def save_corporate_actions(
 
 
 def load_corporate_actions(
-    data_dir: Path, symbol: str
+    data_dir: Path, symbol: str, *, venue: str | None = None
 ) -> tuple[list[SplitAction], list[DividendAction]]:
-    path = corporate_actions_path(data_dir, symbol)
+    path = corporate_actions_path(data_dir, symbol, venue=venue)
+    if not path.exists() and venue:
+        path = corporate_actions_path(data_dir, symbol)
     if not path.exists():
         return [], []
     raw = json.loads(path.read_text(encoding="utf-8"))

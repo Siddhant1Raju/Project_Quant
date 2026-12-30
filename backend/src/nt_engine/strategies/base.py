@@ -35,6 +35,7 @@ class QuantBaseStrategy(Strategy):  # type: ignore[misc]
         taker_fee_rate: Decimal,
         leverage: Decimal = Decimal("1"),
         multiplier: Decimal = Decimal("1"),
+        slippage_rate: Decimal = Decimal("0"),
         params: dict[str, Any] | None = None,
     ) -> None:
         _ = params
@@ -49,6 +50,7 @@ class QuantBaseStrategy(Strategy):  # type: ignore[misc]
         self._taker_fee_rate = taker_fee_rate
         self._leverage = leverage
         self._multiplier = multiplier
+        self._slippage_rate = slippage_rate
 
         self._fill_state = FillCaptureState()
         self.recorded_points: list[tuple[datetime, Decimal, Decimal]] = []
@@ -93,7 +95,13 @@ class QuantBaseStrategy(Strategy):  # type: ignore[misc]
         if free is None:
             return None
         budget = free.as_decimal() * self._leverage * pct_cash
-        denom = price * self._multiplier * (Decimal("1") + self._taker_fee_rate * self._leverage)
+        slip_buf = (
+            self._slippage_rate
+            if self._slippage_rate > 0
+            else (Decimal("0.0005") if pct_cash >= Decimal("1") else Decimal("0"))
+        )
+        cost_rate = self._taker_fee_rate + slip_buf
+        denom = price * self._multiplier * (Decimal("1") + cost_rate * self._leverage)
         raw_qty = budget / denom
         if self._size_inc > 0:
             stepped = (raw_qty / self._size_inc).to_integral_value(rounding=ROUND_DOWN)

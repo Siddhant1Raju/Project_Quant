@@ -120,10 +120,10 @@ export interface EfficientFrontierResultDto {
 
 export const backtestApi = {
   listScripts: () => request<VettedScript[]>("/scripts"),
-  validateScript: (source_code: string) =>
-    request<{ valid: boolean; errors: string[] }>("/scripts/validate", {
+  validateScript: (source_code: string, script_id?: string) =>
+    request<{ valid: boolean; errors: string[]; builtin?: boolean }>("/scripts/validate", {
       method: "POST",
-      body: JSON.stringify({ source_code }),
+      body: JSON.stringify(script_id ? { source_code, script_id } : { source_code }),
     }),
   createScript: (payload: { name: string; description: string; source_code: string }) =>
     request<VettedScript>("/scripts", {

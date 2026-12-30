@@ -5,6 +5,7 @@ from __future__ import annotations
 import resource
 import subprocess
 from collections.abc import Callable
+from pathlib import Path
 
 MAX_CHILD_OUTPUT_BYTES = 262_144
 
@@ -44,3 +45,16 @@ def read_capped_streams(
     stdout_text = stdout_bytes[:max_bytes].decode("utf-8", "replace")
     stderr_text = stderr_bytes[:max_bytes].decode("utf-8", "replace")
     return stdout_text, stderr_text, truncated
+
+
+def read_capped_file(path: Path, *, max_bytes: int = MAX_CHILD_OUTPUT_BYTES) -> tuple[str, bool]:
+    """Read up to max_bytes from the tail of a child log file without pipe deadlock."""
+    if not path.exists():
+        return "", False
+    size = path.stat().st_size
+    truncated = size > max_bytes
+    with path.open("rb") as fh:
+        if truncated:
+            fh.seek(size - max_bytes)
+        data = fh.read(max_bytes)
+    return data.decode("utf-8", "replace"), truncated

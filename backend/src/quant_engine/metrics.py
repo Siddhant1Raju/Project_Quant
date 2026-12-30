@@ -1,4 +1,4 @@
-"""Backtest performance metrics (sqrt(365) crypto Sharpe, drawdown, win rate, profit factor)."""
+"""Backtest performance metrics (asset-class-aware Sharpe, drawdown, win rate, profit factor)."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from decimal import Decimal
 
 import numpy as np
 
+from quant_engine.data.calendars import annualization_days
 from quant_engine.execution.types import FillRecord
 
 
@@ -51,8 +52,12 @@ def compute_drawdown_series(points: list[tuple[datetime, Decimal, Decimal]]) -> 
     return out
 
 
-def compute_daily_sharpe(equity_curve: list[EquityPoint]) -> float:
-    """Compute annualized Sharpe ratio using sqrt(365) on daily UTC returns (risk_free=0)."""
+def compute_daily_sharpe(
+    equity_curve: list[EquityPoint],
+    *,
+    asset_class: str = "crypto",
+) -> float:
+    """Compute annualized Sharpe ratio on daily UTC returns (252 equities, 260 FX, 365 crypto)."""
     if len(equity_curve) < 2:
         return 0.0
 
@@ -78,13 +83,52 @@ def compute_daily_sharpe(equity_curve: list[EquityPoint]) -> float:
     if std <= 0.0 or not math.isfinite(std):
         return 0.0
     mean = float(np.mean(returns))
-    return (mean / std) * math.sqrt(365.0)
+    return (mean / std) * math.sqrt(annualization_days(asset_class))
+
+
+def _net_closing_pnls(fills: tuple[FillRecord, ...]) -> list[float]:
+    """Allocate entry fees pro-rata across closing fills (handles partial closes & reversals)."""
+    open_qty: dict[str, Decimal] = {}
+    unalloc_fee: dict[str, Decimal] = {}
+    net_closes: list[float] = []
+    for f in fills:
+        sym = f.venue_symbol
+        signed = f.qty if f.side == "BUY" else -f.qty
+        prev = open_qty.get(sym, Decimal("0"))
+        fee_pool = unalloc_fee.get(sym, Decimal("0"))
+        if f.is_close or (prev != 0 and prev * signed < 0):
+            abs_prev = abs(prev)
+            closed = min(f.qty, abs_prev) if abs_prev > 0 else f.qty
+            ratio = (closed / abs_prev) if abs_prev > 0 else Decimal("0")
+            entry_fee_share = fee_pool * ratio
+            exit_fee_share = f.fee * (closed / f.qty) if f.qty > 0 else f.fee
+            net_closes.append(float(f.realized_pnl - exit_fee_share - entry_fee_share))
+            rem_fee = fee_pool - entry_fee_share
+            new_signed = prev + signed
+            if prev * new_signed < 0 and f.qty > 0:
+                open_fee = f.fee - exit_fee_share
+                open_qty[sym] = new_signed
+                unalloc_fee[sym] = open_fee
+            elif new_signed == 0:
+                open_qty.pop(sym, None)
+                unalloc_fee.pop(sym, None)
+            else:
+                open_qty[sym] = new_signed
+                unalloc_fee[sym] = rem_fee
+        else:
+            if f.realized_pnl != 0:
+                net_closes.append(float(f.realized_pnl - f.fee))
+            open_qty[sym] = prev + signed
+            unalloc_fee[sym] = fee_pool + f.fee
+    return net_closes
 
 
 def compute_metrics(
     points: list[tuple[datetime, Decimal, Decimal]],
     fills: tuple[FillRecord, ...],
     initial_cash: Decimal,
+    *,
+    asset_class: str = "crypto",
 ) -> tuple[BacktestMetrics, list[EquityPoint]]:
     """Compute summary metrics and drawdown series from bar-close equity points and fills."""
     equity_curve = compute_drawdown_series(points)
@@ -95,10 +139,8 @@ def compute_metrics(
     max_dd = max((pt.drawdown_pct for pt in equity_curve), default=0.0)
     total_fees = float(sum((f.fee for f in fills), start=Decimal("0")))
 
-    closing_fills = [f for f in fills if f.is_close or f.realized_pnl != 0]
-    closed_trades = len(closing_fills)
-    # Net trade PnL on closing fills (realized gross PnL minus exit fee)
-    net_closes = [float(f.realized_pnl - f.fee) for f in closing_fills]
+    net_closes = _net_closing_pnls(fills)
+    closed_trades = len(net_closes)
     wins = [p for p in net_closes if p > 0.0]
     losses = [-p for p in net_closes if p < 0.0]
     win_rate_pct = (len(wins) / closed_trades * 100.0) if closed_trades > 0 else 0.0
@@ -118,7 +160,7 @@ def compute_metrics(
         net_pnl=net_pnl,
         total_fees=total_fees,
         max_drawdown_pct=max_dd,
-        sharpe_ratio=compute_daily_sharpe(equity_curve),
+        sharpe_ratio=compute_daily_sharpe(equity_curve, asset_class=asset_class),
         total_fills=len(fills),
         closed_trades=closed_trades,
         win_rate_pct=win_rate_pct,

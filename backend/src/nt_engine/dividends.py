@@ -60,9 +60,11 @@ def load_dividend_schedule(
     return tuple(DividendEvent(ts_ns=ts, amount_per_share=by_ts[ts]) for ts in sorted(by_ts))
 
 
-def load_symbol_dividends(data_dir: Path, symbol: str) -> list[DividendAction]:
+def load_symbol_dividends(
+    data_dir: Path, symbol: str, *, venue: str | None = None
+) -> list[DividendAction]:
     """Load persisted DividendAction list for symbol (empty if none stored)."""
-    _splits, dividends = load_corporate_actions(data_dir, symbol)
+    _splits, dividends = load_corporate_actions(data_dir, symbol, venue=venue)
     return dividends
 
 

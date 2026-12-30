@@ -262,7 +262,9 @@ def run_dated_futures_roll_backtest(
         engine.run()
 
         fills = strategy.captured_fills
-        metrics, equity_curve = compute_metrics(strategy.recorded_points, fills, initial_cash)
+        metrics, equity_curve = compute_metrics(
+            strategy.recorded_points, fills, initial_cash, asset_class="futures"
+        )
         return (
             BacktestResult(
                 run_id=run_id,

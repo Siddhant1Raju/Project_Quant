@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from quant_engine.db.models import Instrument, PythonScriptRow
 from quant_engine.db.session import create_db_engine, create_session_factory, session_scope
 from worker.queue import ClaimedJob, claim_next_job, finish_job, renew_heartbeat
-from worker.sandbox import make_rlimit_preexec, read_capped_streams
+from worker.sandbox import make_rlimit_preexec, read_capped_file
 
 logger = logging.getLogger("quant.worker")
 
@@ -110,7 +110,7 @@ def _build_job_payload(session: Session, job: ClaimedJob, data_dir: Path) -> dic
         "step_size": str(inst.step_size),
         "min_notional": str(inst.min_notional),
         "taker_fee_bps": str(inst.taker_fee_bps),
-        "slippage_bps": "1",
+        "slippage_bps": str(job.params_json.get("slippage_bps", "0")),
         "initial_cash": str(job.params_json.get("initial_cash", "10000")),
         "enforce_universe": bool(job.params_json.get("enforce_universe", True)),
     }
@@ -172,23 +172,26 @@ def run_one_job(
     with tempfile.TemporaryDirectory(prefix=f"quant_job_{job.run_id}_") as tmp_dir:
         input_path = Path(tmp_dir) / "input.json"
         output_path = Path(tmp_dir) / "output.json"
+        stdout_path = Path(tmp_dir) / "stdout.log"
+        stderr_path = Path(tmp_dir) / "stderr.log"
         input_path.write_text(json.dumps(payload), encoding="utf-8")
 
-        proc = subprocess.Popen(
-            [
-                sys.executable,
-                "-m",
-                "worker.job_runner",
-                "--input",
-                str(input_path),
-                "--output",
-                str(output_path),
-            ],
-            env=_sanitized_child_env(),
-            preexec_fn=make_rlimit_preexec(cpu_seconds=max(10, int(run_timeout_seconds))),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
+        with stdout_path.open("wb") as out_fh, stderr_path.open("wb") as err_fh:
+            proc = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-m",
+                    "worker.job_runner",
+                    "--input",
+                    str(input_path),
+                    "--output",
+                    str(output_path),
+                ],
+                env=_sanitized_child_env(),
+                preexec_fn=make_rlimit_preexec(cpu_seconds=max(10, int(run_timeout_seconds))),
+                stdout=out_fh,
+                stderr=err_fh,
+            )
 
         while proc.poll() is None:
             time.sleep(heartbeat_interval)
@@ -236,7 +239,7 @@ def run_one_job(
 
         duration_ms = int((time.monotonic() - started_monotonic) * 1000)
         rc = proc.returncode
-        _stdout_text, stderr_text, _truncated = read_capped_streams(proc)
+        stderr_text, _truncated = read_capped_file(stderr_path)
 
         with session_scope(session_factory) as session:
             if rc == 0 and output_path.exists():

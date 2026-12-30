@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
@@ -13,6 +14,9 @@ from nautilus_trader.model.data import Bar
 from nautilus_trader.model.enums import PriceType
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.model.objects import Currency, Money
+
+logger = logging.getLogger(__name__)
+_EIGHT_HOURS_NS = 8 * 3600 * 1_000_000_000
 
 
 @dataclass(frozen=True)
@@ -125,7 +129,9 @@ class FundingModule(SimulationModule):  # type: ignore[misc]
         self._quantum = Decimal(1).scaleb(-self._quote_ccy.precision)
         self._schedule = schedule
         self._idx = 0
+        self._last_bar_ts_ns: int | None = None
         self.total_funding = Decimal("0")
+        self.missing_mark_warnings = 0
         self.settlements: list[FundingSettlement] = []
 
     def _current_signed_qty(self) -> Decimal:
@@ -153,6 +159,11 @@ class FundingModule(SimulationModule):  # type: ignore[misc]
         return dec if dec > 0 else None
 
     def _settle_up_to(self, ts_now: int, *, fallback_mark: Decimal | None) -> None:
+        is_coarse = (
+            self._last_bar_ts_ns is not None and (ts_now - self._last_bar_ts_ns) > _EIGHT_HOURS_NS
+        )
+        self._last_bar_ts_ns = ts_now
+        settled_in_bar = 0
         while self._idx < len(self._schedule) and ts_now >= self._schedule[self._idx].ts_ns:
             event = self._schedule[self._idx]
             self._idx += 1
@@ -162,6 +173,16 @@ class FundingModule(SimulationModule):  # type: ignore[misc]
             mark_px = self._resolve_mark_price(event, fallback_mark)
             if mark_px is None:
                 continue
+            settled_in_bar += 1
+            if event.mark_price is None and (is_coarse or settled_in_bar > 1):
+                self.missing_mark_warnings += 1
+                logger.warning(
+                    "FundingModule %s: coarse bar (>8h) missing mark_price for event ts_ns=%d; "
+                    "falling back to bar close %s",
+                    self._instrument_id,
+                    event.ts_ns,
+                    mark_px,
+                )
             # Positive funding rate: longs pay (-), shorts receive (+).
             adjustment = (-signed_qty * mark_px * event.rate).quantize(
                 self._quantum, rounding=ROUND_HALF_UP
@@ -193,7 +214,9 @@ class FundingModule(SimulationModule):  # type: ignore[misc]
 
     def reset(self) -> None:
         self._idx = 0
+        self._last_bar_ts_ns = None
         self.total_funding = Decimal("0")
+        self.missing_mark_warnings = 0
         self.settlements.clear()
 
     def log_diagnostics(self, logger: Any) -> None:

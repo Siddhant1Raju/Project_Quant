@@ -14,6 +14,7 @@ from nautilus_trader.backtest.engine import BacktestEngine
 from nautilus_trader.backtest.models import (
     LeveragedMarginModel,
     MakerTakerFeeModel,
+    OneTickSlippageFillModel,
     StandardMarginModel,
 )
 from nautilus_trader.config import (
@@ -155,30 +156,22 @@ def run_nautilus_backtest_df(
     funding_model = "none"
     corporate_actions_model = "none"
     ordered_ts = df.sort("ts").get_column("ts").dt.epoch("ns")
+    t0, t1 = int(ordered_ts[0]), int(ordered_ts[-1])
     if is_futures and funding_df is not None and not funding_df.is_empty():
-        schedule = load_funding_schedule(
-            funding_df,
-            mark_df=mark_df,
-            start_ts_ns=int(ordered_ts[0]),
-            end_ts_ns=int(ordered_ts[-1]),
-        )
+        schedule = load_funding_schedule(funding_df, mark_df=mark_df, start_ts_ns=t0, end_ts_ns=t1)
         if schedule:
-            modules.append(
-                FundingModule(
-                    FundingModuleConfig(),
-                    instrument_id=instrument.id,
-                    quote_currency=quote_code,
-                    schedule=schedule,
-                )
+            mod = FundingModule(
+                FundingModuleConfig(),
+                instrument_id=instrument.id,
+                quote_currency=quote_code,
+                schedule=schedule,
             )
+            modules.append(mod)
             funding_model = "simulation_module"
     elif is_equity and dividends:
         div_mod = build_dividend_module(
-            dividends,
-            instrument_id=instrument.id,
-            quote_currency=quote_code,
-            start_ts_ns=int(ordered_ts[0]),
-            end_ts_ns=int(ordered_ts[-1]),
+            dividends, instrument_id=instrument.id, quote_currency=quote_code,
+            start_ts_ns=t0, end_ts_ns=t1,
         )
         if div_mod is not None:
             modules.append(div_mod)
@@ -189,7 +182,7 @@ def run_nautilus_backtest_df(
             trader_id=TraderId("BACKTESTER-001"),
             logging=LoggingConfig(log_level="ERROR"),
             data_engine=DataEngineConfig(),
-            risk_engine=RiskEngineConfig(bypass=True),
+            risk_engine=RiskEngineConfig(bypass=False),
             exec_engine=ExecEngineConfig(),
             run_analysis=False,
         )
@@ -197,6 +190,9 @@ def run_nautilus_backtest_df(
     try:
         margin_mod = (
             StandardMarginModel() if is_dated else (LeveragedMarginModel() if is_futures else None)
+        )
+        fill_mod = (
+            OneTickSlippageFillModel() if params.get("slippage_mode") == "one_tick" else None
         )
         engine.add_venue(
             venue=venue,
@@ -206,6 +202,7 @@ def run_nautilus_backtest_df(
             base_currency=quote_ccy if (is_margin or is_equity) else None,
             default_leverage=Decimal(str(params.get("leverage", 5))) if is_futures else None,
             margin_model=margin_mod,
+            fill_model=fill_mod,
             fee_model=MakerTakerFeeModel(),
             book_type=BookType.L1_MBP,
             bar_execution=True,
@@ -227,21 +224,17 @@ def run_nautilus_backtest_df(
         else:
             leverage = Decimal(str(params.get("leverage", 5))) if is_futures else Decimal("1")
         strategy = _build_strategy(
-            payload,
-            df,
-            venue=venue,
-            instrument=instrument,
-            bar_type=bar_type,
-            quote_currency=quote_code,
-            leverage=leverage,
-            is_futures=is_margin,
-            params=params,
+            payload, df, venue=venue, instrument=instrument, bar_type=bar_type,
+            quote_currency=quote_code, leverage=leverage, is_futures=is_margin, params=params,
         )
         engine.add_strategy(strategy)
         engine.run()
 
         fills = strategy.captured_fills
-        metrics, equity_curve = compute_metrics(strategy.recorded_points, fills, initial_cash)
+        ac = str(payload.get("asset_class", "crypto"))
+        metrics, equity_curve = compute_metrics(
+            strategy.recorded_points, fills, initial_cash, asset_class=ac
+        )
         return (
             BacktestResult(
                 run_id=run_id,
@@ -292,7 +285,7 @@ def run_nautilus_backtest(payload: dict[str, Any]) -> BacktestResult:
         funding_df = pl.read_parquet(fp) if fp.exists() else None
         mark_df = pl.read_parquet(mp) if mp.exists() else None
     elif is_equity_venue(venue):
-        dividends = load_symbol_dividends(data_dir, venue_symbol)
+        dividends = load_symbol_dividends(data_dir, venue_symbol, venue=venue)
     result, _strategy = run_nautilus_backtest_df(
         df, payload, funding_df=funding_df, mark_df=mark_df, dividends=dividends
     )
