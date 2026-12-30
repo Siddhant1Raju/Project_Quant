@@ -236,7 +236,11 @@ def main() -> int:
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--stop-file", required=True)
     args = parser.parse_args()
-    asyncio.run(_run_live_async(args.run_id, Path(args.stop_file)))
+    try:
+        asyncio.run(_run_live_async(args.run_id, Path(args.stop_file)))
+    except RuntimeError as exc:
+        if "Event loop stopped before Future completed" not in str(exc):
+            raise
     return 0
 
 
