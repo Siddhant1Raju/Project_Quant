@@ -1,5 +1,7 @@
 import { request } from "./request";
 
+export const DEFAULT_LIVE_ACCOUNT_ID = "00000000-0000-0000-0000-000000000002";
+
 export interface RiskGuardConfigDto {
   account_id: string;
   max_order_notional: number;
@@ -99,10 +101,14 @@ export const liveApi = {
       `/live/orders${accountId ? `?account_id=${encodeURIComponent(accountId)}` : ""}`,
     ),
 
-  reconcileOrders: (credentialId: string, testnet = true) =>
+  reconcileOrders: (credentialId: string, testnet = true, accountId?: string) =>
     request<LiveOrderDto[]>("/live/reconcile", {
       method: "POST",
-      body: JSON.stringify({ credential_id: credentialId, testnet }),
+      body: JSON.stringify({
+        credential_id: credentialId,
+        testnet,
+        ...(accountId ? { account_id: accountId } : {}),
+      }),
     }),
 
   getFuturesStatus: (symbol: string) =>

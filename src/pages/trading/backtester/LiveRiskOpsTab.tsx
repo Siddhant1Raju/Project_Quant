@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertOctagon, Clock, Database, RefreshCw, ShieldAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import {
+  DEFAULT_LIVE_ACCOUNT_ID,
   liveApi,
   type BrokerCredentialDto,
   type FuturesStatusDto,
@@ -12,9 +13,17 @@ import {
   type RiskGuardConfigDto,
 } from "../../../services/api/liveClient.ts";
 import { toast } from "../../../services/toast.ts";
+import { LiveNodesCard } from "./LiveNodesCard.tsx";
 
 interface LiveRiskOpsTabProps {
   selectedSymbol: string;
+}
+
+function parseFinite(raw: string, fallback: number): number {
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+  const n = Number(trimmed);
+  return Number.isFinite(n) ? n : fallback;
 }
 
 export function LiveRiskOpsTab({ selectedSymbol }: LiveRiskOpsTabProps) {
@@ -23,39 +32,54 @@ export function LiveRiskOpsTab({ selectedSymbol }: LiveRiskOpsTabProps) {
   const [maxPos, setMaxPos] = useState("25000");
   const [ddPct, setDdPct] = useState("5.0");
   const [whitelist, setWhitelist] = useState("");
+  const [riskDirty, setRiskDirty] = useState(false);
   const [creds, setCreds] = useState<BrokerCredentialDto[]>([]);
   const [orders, setOrders] = useState<LiveOrderDto[]>([]);
   const [runs, setRuns] = useState<LiveStrategyRunDto[]>([]);
   const [futuresStatus, setFuturesStatus] = useState<FuturesStatusDto | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const loadAll = async () => {
-    try {
-      const [r, c, o, f, s] = await Promise.all([
-        liveApi.getRiskConfig(),
-        liveApi.listCredentials(),
-        liveApi.listLiveOrders(),
-        liveApi.getFuturesStatus(selectedSymbol),
-        liveApi.listLiveStrategies().catch(() => [] as LiveStrategyRunDto[]),
-      ]);
+  const selectedSymRef = useRef(selectedSymbol);
+  selectedSymRef.current = selectedSymbol;
+  const dirtyRef = useRef(riskDirty);
+  dirtyRef.current = riskDirty;
+
+  const liveAccountId =
+    runs.find((r) => r.status === "starting" || r.status === "running")?.account_id ??
+    runs[0]?.account_id ??
+    DEFAULT_LIVE_ACCOUNT_ID;
+  const accountIdRef = useRef(liveAccountId);
+  accountIdRef.current = liveAccountId;
+
+  const loadAll = useCallback(async (forceRiskSync = false) => {
+    const sym = selectedSymRef.current;
+    const aid = accountIdRef.current;
+    const [rRes, cRes, oRes, fRes, sRes] = await Promise.allSettled([
+      liveApi.getRiskConfig(aid),
+      liveApi.listCredentials(),
+      liveApi.listLiveOrders(aid),
+      liveApi.getFuturesStatus(sym),
+      liveApi.listLiveStrategies(),
+    ]);
+    if (rRes.status === "fulfilled") {
+      const r = rRes.value;
       setRisk(r);
-      setMaxOrder(String(r.max_order_notional));
-      setMaxPos(String(r.max_position_notional));
-      setDdPct(String(r.daily_drawdown_limit_pct));
-      setWhitelist(r.symbol_whitelist.join(", "));
-      setCreds(c);
-      setOrders(o);
-      setFuturesStatus(f);
-      setRuns(s);
-    } catch {
-      /* backend offline */
+      if (forceRiskSync || !dirtyRef.current) {
+        setMaxOrder(String(r.max_order_notional));
+        setMaxPos(String(r.max_position_notional));
+        setDdPct(String(r.daily_drawdown_limit_pct));
+        setWhitelist(r.symbol_whitelist.join(", "));
+      }
     }
-  };
+    if (cRes.status === "fulfilled") setCreds(cRes.value);
+    if (oRes.status === "fulfilled") setOrders(oRes.value);
+    if (fRes.status === "fulfilled") setFuturesStatus(fRes.value);
+    if (sRes.status === "fulfilled") setRuns(sRes.value);
+  }, []);
 
   useEffect(() => {
     void loadAll();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedSymbol]);
+  }, [selectedSymbol, loadAll]);
 
   const hasActiveRun = runs.some(
     (r) => r.status === "starting" || r.status === "running" || r.status === "stopping",
@@ -64,23 +88,26 @@ export function LiveRiskOpsTab({ selectedSymbol }: LiveRiskOpsTabProps) {
     if (!hasActiveRun) return;
     const id = window.setInterval(() => void loadAll(), 3000);
     return () => window.clearInterval(id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hasActiveRun]);
+  }, [hasActiveRun, loadAll]);
 
-  const hasFuturesCred = creds.some((c) => c.venue === "binance_futures");
+  const futuresCred = creds.find((c) => c.venue === "binance_futures");
+  const activeCred = futuresCred ?? creds[0];
+  const hasFuturesCred = Boolean(futuresCred);
   const normSym = selectedSymbol.toUpperCase();
   const isCryptoUsd =
-    (normSym.endsWith("USDT") || normSym.endsWith("USD")) && !normSym.startsWith("EUR") && !normSym.startsWith("GBP");
+    (normSym.endsWith("USDT") || normSym.endsWith("USD")) &&
+    !normSym.startsWith("EUR") &&
+    !normSym.startsWith("GBP");
   const futuresVenueSym = normSym.endsWith("USDT") ? normSym : `${normSym}T`;
 
   const handleSaveRisk = async (killActive = risk?.kill_switch_active ?? false) => {
     setBusy(true);
     try {
       const updated = await liveApi.updateRiskConfig({
-        account_id: risk?.account_id ?? "00000000-0000-0000-0000-000000000001",
-        max_order_notional: Number(maxOrder) || 10000,
-        max_position_notional: Number(maxPos) || 25000,
-        daily_drawdown_limit_pct: Number(ddPct) || 5,
+        account_id: liveAccountId,
+        max_order_notional: parseFinite(maxOrder, 10000),
+        max_position_notional: parseFinite(maxPos, 25000),
+        daily_drawdown_limit_pct: parseFinite(ddPct, 5),
         symbol_whitelist: whitelist
           .split(",")
           .map((s) => s.trim().toUpperCase())
@@ -88,7 +115,8 @@ export function LiveRiskOpsTab({ selectedSymbol }: LiveRiskOpsTabProps) {
         kill_switch_active: killActive,
       });
       setRisk(updated);
-      toast.success("Risk Guard", "Saved limits (built-in strategies enforced in live mode)");
+      setRiskDirty(false);
+      toast.success("Risk Guard", "Saved live limits (built-in strategies enforced in live mode)");
     } catch (e) {
       toast.error("Risk Save Failed", e instanceof Error ? e.message : "Error");
     } finally {
@@ -100,22 +128,23 @@ export function LiveRiskOpsTab({ selectedSymbol }: LiveRiskOpsTabProps) {
     setBusy(true);
     try {
       const syms = Array.from(
-        new Set([
-          selectedSymbol,
-          ...orders.map((o) => o.venue_symbol),
-          ...(risk?.symbol_whitelist ?? []),
-        ].filter(Boolean)),
+        new Set(
+          [selectedSymbol, ...orders.map((o) => o.venue_symbol), ...(risk?.symbol_whitelist ?? [])].filter(
+            Boolean,
+          ),
+        ),
       );
       const res = await liveApi.killAll({
-        credential_id: creds[0]?.id,
+        account_id: liveAccountId,
+        credential_id: activeCred?.id,
         symbols: syms,
         testnet: true,
       });
       toast.warning(
         "Kill-All Engaged",
-        `Kill switch active (${res.local_records_canceled} orders halted)`,
+        `Kill switch active on ${liveAccountId.slice(-4)} (${res.local_records_canceled} orders halted)`,
       );
-      await loadAll();
+      await loadAll(true);
     } catch (e) {
       toast.error("Kill-All Failed", e instanceof Error ? e.message : "Error");
     } finally {
@@ -125,8 +154,9 @@ export function LiveRiskOpsTab({ selectedSymbol }: LiveRiskOpsTabProps) {
 
   const handleClockCheck = async () => {
     try {
-      const res = await liveApi.clockCheck("binance_spot", true);
-      toast.success("Clock Synced", `Drift ${res.drift_ms}ms vs Binance Testnet`);
+      const venue = hasFuturesCred ? "binance_futures" : "binance_spot";
+      const res = await liveApi.clockCheck(venue, true);
+      toast.success("Clock Synced", `Drift ${res.drift_ms}ms vs Binance Testnet (${venue})`);
     } catch (e) {
       toast.error("Clock Check Failed", e instanceof Error ? e.message : "Error");
     }
@@ -153,51 +183,31 @@ export function LiveRiskOpsTab({ selectedSymbol }: LiveRiskOpsTabProps) {
       <Card className="p-2.5 flex flex-wrap items-end gap-2 bg-card border-border">
         <div className="space-y-1">
           <label className="text-2xs uppercase text-muted-foreground block">Max Order $</label>
-          <Input
-            type="number"
-            value={maxOrder}
-            onChange={(e) => setMaxOrder(e.target.value)}
-            className="w-24 font-mono"
-          />
+          <Input type="number" value={maxOrder} onChange={(e) => { setMaxOrder(e.target.value); setRiskDirty(true); }} className="w-24 font-mono" />
         </div>
         <div className="space-y-1">
           <label className="text-2xs uppercase text-muted-foreground block">Max Pos $</label>
-          <Input
-            type="number"
-            value={maxPos}
-            onChange={(e) => setMaxPos(e.target.value)}
-            className="w-24 font-mono"
-          />
+          <Input type="number" value={maxPos} onChange={(e) => { setMaxPos(e.target.value); setRiskDirty(true); }} className="w-24 font-mono" />
         </div>
         <div className="space-y-1">
           <label className="text-2xs uppercase text-muted-foreground block">Daily DD %</label>
-          <Input
-            type="number"
-            value={ddPct}
-            onChange={(e) => setDdPct(e.target.value)}
-            className="w-16 font-mono"
-          />
+          <Input type="number" value={ddPct} onChange={(e) => { setDdPct(e.target.value); setRiskDirty(true); }} className="w-16 font-mono" />
         </div>
         <div className="space-y-1 flex-1 min-w-[140px]">
           <label className="text-2xs uppercase text-muted-foreground block">
             Symbol Whitelist (empty = all)
           </label>
-          <Input
-            value={whitelist}
-            onChange={(e) => setWhitelist(e.target.value)}
-            placeholder="BTCUSDT, ETHUSDT"
-            className="w-full font-mono"
-          />
+          <Input value={whitelist} onChange={(e) => { setWhitelist(e.target.value); setRiskDirty(true); }} placeholder="BTCUSDT, ETHUSDT" className="w-full font-mono" />
         </div>
-        <Button size="sm" variant="secondary" disabled={busy} onClick={() => handleSaveRisk()} className="h-7">
+        <Button size="sm" variant="secondary" disabled={busy} onClick={() => void handleSaveRisk()} className="h-7">
           Save Risk
         </Button>
         {risk?.kill_switch_active ? (
-          <Button size="sm" variant="outline" disabled={busy} onClick={() => handleSaveRisk(false)} className="h-7">
+          <Button size="sm" variant="outline" disabled={busy} onClick={() => void handleSaveRisk(false)} className="h-7">
             Reset Kill Switch
           </Button>
         ) : (
-          <Button size="sm" variant="destructive" disabled={busy} onClick={handleKillAll} className="h-7 gap-1">
+          <Button size="sm" variant="destructive" disabled={busy} onClick={() => void handleKillAll()} className="h-7 gap-1">
             <AlertOctagon className="h-3 w-3" />
             Kill-All Stop
           </Button>
@@ -214,19 +224,26 @@ export function LiveRiskOpsTab({ selectedSymbol }: LiveRiskOpsTabProps) {
             ? `${futuresStatus.symbol} Futures Data Ready`
             : `${futuresStatus?.symbol ?? selectedSymbol} Futures Data Missing`}
         </span>
-        <Button size="sm" variant="outline" disabled={busy} onClick={handleIngestFutures} className="h-6 px-2 text-xs gap-1">
+        <Button size="sm" variant="outline" disabled={busy} onClick={() => void handleIngestFutures()} className="h-6 px-2 text-xs gap-1">
           <Database className="h-3 w-3" />
           Ingest USDⓈ-M Funding/Mark
         </Button>
-        <Button size="sm" variant="outline" onClick={handleClockCheck} className="h-6 px-2 text-xs gap-1">
+        <Button size="sm" variant="outline" onClick={() => void handleClockCheck()} className="h-6 px-2 text-xs gap-1">
           <Clock className="h-3 w-3" />
           Clock Sync
         </Button>
-        {creds[0] && (
+        {activeCred && (
           <Button
             size="sm"
             variant="outline"
-            onClick={() => void liveApi.reconcileOrders(creds[0]!.id, true).then(() => loadAll())}
+            onClick={() =>
+              void liveApi
+                .reconcileOrders(activeCred.id, true, liveAccountId)
+                .then(() => loadAll())
+                .catch((e: unknown) =>
+                  toast.error("Reconcile Failed", e instanceof Error ? e.message : "Error"),
+                )
+            }
             className="h-6 px-2 text-xs gap-1"
           >
             <RefreshCw className="h-3 w-3" />
@@ -235,59 +252,33 @@ export function LiveRiskOpsTab({ selectedSymbol }: LiveRiskOpsTabProps) {
         )}
       </div>
 
-      <Card className="p-2.5 flex flex-wrap items-center justify-between gap-2 bg-card border-border">
-        <div className="space-y-0.5">
-          <div className="text-2xs uppercase text-muted-foreground">
-            Nautilus Live Node (DEMO / Built-in Only)
-          </div>
-          <div className="font-mono text-xs">
-            {runs[0]
-              ? `${runs[0].script_id} • ${runs[0].venue_symbol} • ${runs[0].status}${runs[0].error_message ? ` (${runs[0].error_message})` : ""}`
-              : "No active live strategy run"}
-          </div>
-        </div>
-        <div className="flex items-center gap-1.5">
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={busy || !hasFuturesCred || !isCryptoUsd}
-            onClick={() =>
-              void liveApi
-                .startLiveStrategy({
-                  script_id: "sma_crossover",
-                  venue: "binance_futures",
-                  venue_symbol: futuresVenueSym,
-                  params: { environment: "DEMO", interval: "1h" },
-                })
-                .then(() => loadAll())
-                .catch((e: unknown) =>
-                  toast.error("Start Failed", e instanceof Error ? e.message : "Error"),
-                )
-            }
-            className="h-6 px-2 text-xs"
-          >
-            Start DEMO Node
-          </Button>
-          {runs[0] && (runs[0].status === "starting" || runs[0].status === "running") && (
-            <Button
-              size="sm"
-              variant="destructive"
-              disabled={busy}
-              onClick={() =>
-                void liveApi
-                  .stopLiveStrategy(runs[0]!.id)
-                  .then(() => loadAll())
-                  .catch((e: unknown) =>
-                    toast.error("Stop Failed", e instanceof Error ? e.message : "Error"),
-                  )
-              }
-              className="h-6 px-2 text-xs"
-            >
-              Stop Node
-            </Button>
-          )}
-        </div>
-      </Card>
+      <LiveNodesCard
+        runs={runs}
+        busy={busy}
+        canStart={hasFuturesCred && isCryptoUsd}
+        onStart={() =>
+          void liveApi
+            .startLiveStrategy({
+              account_id: liveAccountId,
+              script_id: "sma_crossover",
+              venue: "binance_futures",
+              venue_symbol: futuresVenueSym,
+              params: { environment: "DEMO", interval: "1h" },
+            })
+            .then(() => loadAll())
+            .catch((e: unknown) =>
+              toast.error("Start Failed", e instanceof Error ? e.message : "Error"),
+            )
+        }
+        onStop={(runId) =>
+          void liveApi
+            .stopLiveStrategy(runId)
+            .then(() => loadAll())
+            .catch((e: unknown) =>
+              toast.error("Stop Failed", e instanceof Error ? e.message : "Error"),
+            )
+        }
+      />
     </div>
   );
 }

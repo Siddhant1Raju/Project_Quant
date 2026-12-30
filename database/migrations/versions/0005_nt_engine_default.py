@@ -12,20 +12,20 @@ depends_on = None
 
 
 def upgrade() -> None:
-    op.alter_column(
-        "backtest_runs",
-        "engine",
-        existing_type=sa.String(16),
-        existing_nullable=False,
-        server_default="nautilus",
-    )
+    with op.batch_alter_table("backtest_runs") as batch_op:
+        batch_op.alter_column(
+            "engine",
+            existing_type=sa.String(16),
+            existing_nullable=False,
+            server_default="nautilus",
+        )
 
 
 def downgrade() -> None:
-    op.alter_column(
-        "backtest_runs",
-        "engine",
-        existing_type=sa.String(16),
-        existing_nullable=False,
-        server_default="legacy",
-    )
+    with op.batch_alter_table("backtest_runs") as batch_op:
+        batch_op.alter_column(
+            "engine",
+            existing_type=sa.String(16),
+            existing_nullable=False,
+            server_default="legacy",
+        )

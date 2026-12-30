@@ -86,6 +86,8 @@ class FillRow(Base):
     __table_args__ = (
         Index(
             "uq_fills_exchange_trade",
+            "account_id",
+            "instrument_id",
             "exchange_trade_id",
             unique=True,
             postgresql_where=text("exchange_trade_id IS NOT NULL"),

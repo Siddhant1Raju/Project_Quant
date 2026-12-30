@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session, sessionmaker
 
-from quant_engine.db.models import BacktestRunRow, PythonScriptRow
+from quant_engine.db.models import BacktestRunRow, LiveStrategyRunRow, PythonScriptRow
 from quant_sdk.safety import check_strategy_ast
 
 router = APIRouter(prefix="/api/scripts", tags=["scripts"])
@@ -151,6 +151,14 @@ def delete_script(script_id: str, request: Request) -> dict[str, Any]:
             raise HTTPException(status_code=404, detail=f"Script '{script_id}' not found")
         if row.is_builtin:
             raise HTTPException(status_code=403, detail="Built-in vetted scripts cannot be deleted")
+        has_live_ref = session.execute(
+            select(LiveStrategyRunRow.id).where(LiveStrategyRunRow.script_id == script_id).limit(1)
+        ).scalar_one_or_none()
+        if has_live_ref is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Cannot delete script '{script_id}' referenced by live_strategy_runs",
+            )
         session.execute(
             update(BacktestRunRow)
             .where(BacktestRunRow.script_id == script_id)

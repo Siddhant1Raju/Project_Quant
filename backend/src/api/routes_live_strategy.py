@@ -179,7 +179,10 @@ def stop_live_strategy(run_id: str, request: Request) -> dict[str, Any]:
     ok = _supervisor(request).request_stop(run_id)
     if not ok:
         raise HTTPException(status_code=404, detail=f"Live strategy '{run_id}' not found")
-    return {"id": run_id, "status": "stopping"}
+    with _session_factory(request)() as session:
+        row = session.get(LiveStrategyRunRow, run_id)
+        current_status = row.status if row is not None else "stopping"
+    return {"id": run_id, "status": current_status}
 
 
 @router.get("/account")

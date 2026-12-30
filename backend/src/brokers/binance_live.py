@@ -70,13 +70,16 @@ def place_live_order(
     cid = client_order_id or f"pq_{uuid.uuid4().hex[:20]}"
 
     existing = session.execute(
-        select(LiveOrderReconciliationRow).where(LiveOrderReconciliationRow.client_order_id == cid)
+        select(LiveOrderReconciliationRow).where(
+            LiveOrderReconciliationRow.account_id == account_id,
+            LiveOrderReconciliationRow.client_order_id == cid,
+        )
     ).scalar_one_or_none()
     if existing is not None:
         return to_reconciliation_dict(existing)
 
     current_exposure = compute_live_position_notional(
-        session, account_id, venue_symbol, reference_price
+        session, account_id, venue_symbol, reference_price, signed=True
     )
     validate_pre_trade_risk(
         session,
@@ -87,6 +90,7 @@ def place_live_order(
         qty=qty,
         price=reference_price,
         current_position_notional=current_exposure,
+        bidirectional=True,
         script_id=script_id,
     )
     clock = check_clock_sync(http, target_url, is_futures=is_futures, max_drift_ms=max_drift_ms)

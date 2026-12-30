@@ -16,6 +16,7 @@ from sqlalchemy import (
     Numeric,
     String,
     Text,
+    func,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -231,13 +232,17 @@ class LiveStrategyRunRow(Base):
     strategy_class: Mapped[str] = mapped_column(String(128))
     venue: Mapped[str] = mapped_column(String(32))
     venue_symbol: Mapped[str] = mapped_column(String(32))
-    params_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
-    status: Mapped[str] = mapped_column(String(16), default="starting", index=True)
+    params_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, server_default="{}")
+    status: Mapped[str] = mapped_column(
+        String(16), default="starting", server_default="starting", index=True
+    )
     node_instance_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     stopped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, server_default=func.now()
+    )
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utc_now, onupdate=utc_now
+        DateTime(timezone=True), default=utc_now, onupdate=utc_now, server_default=func.now()
     )

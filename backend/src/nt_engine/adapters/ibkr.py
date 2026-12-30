@@ -143,6 +143,8 @@ def resolve_ibkr_connection(
     port = _parse_strict_int(raw["port"], "port") if "port" in raw else default_port
     if port <= 0 or port > 65535:
         raise ValueError(f"Invalid IBKR port {port}")
+    if mode == "paper" and port in _LIVE_PORTS:
+        raise ValueError(f"Refusing live IBKR port {port} while mode='paper'")
     if not allow_custom_port:
         allowed_ports = _LIVE_PORTS if mode == "live" else _PAPER_PORTS
         if port not in allowed_ports:

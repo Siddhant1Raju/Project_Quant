@@ -27,7 +27,26 @@ def _pid_path(run_dir: Path, run_id: str) -> Path:
     return run_dir / f"{run_id}.pid"
 
 
-def is_pid_alive(pid: int) -> bool:
+def _pid_matches_run(pid: int, run_id: str) -> bool:
+    cmdline_path = Path(f"/proc/{pid}/cmdline")
+    if not cmdline_path.exists():
+        return True
+    try:
+        cmdline = cmdline_path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False
+    return run_id in cmdline or "nt_engine.live_node" in cmdline
+
+
+def _unlink_quiet(path: Path) -> None:
+    try:
+        if path.exists():
+            path.unlink()
+    except OSError:
+        pass
+
+
+def is_pid_alive(pid: int, *, run_id: str | None = None) -> bool:
     if pid <= 0:
         return False
     try:
@@ -43,6 +62,8 @@ def is_pid_alive(pid: int) -> bool:
                 return False
         except Exception:
             pass
+    if run_id is not None and not _pid_matches_run(pid, run_id):
+        return False
     return True
 
 
@@ -125,18 +146,24 @@ class LiveNodeSupervisor:
         return count
 
     def kill(self, run_id: str) -> None:
-        """Force-terminate a live_node process by handle or PID file."""
+        """Force-terminate a live_node process group by handle or verified PID file."""
         proc = self._procs.pop(run_id, None)
         if proc is not None and proc.poll() is None:
-            proc.send_signal(signal.SIGKILL)
+            try:
+                os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            except OSError:
+                proc.send_signal(signal.SIGKILL)
             proc.wait(timeout=3.0)
             return
         pid_file = _pid_path(self._run_dir, run_id)
         if pid_file.exists():
             try:
                 pid = int(pid_file.read_text(encoding="utf-8").strip())
-                if is_pid_alive(pid):
-                    os.kill(pid, signal.SIGKILL)
+                if is_pid_alive(pid, run_id=run_id):
+                    try:
+                        os.killpg(os.getpgid(pid), signal.SIGKILL)
+                    except OSError:
+                        os.kill(pid, signal.SIGKILL)
             except (ValueError, OSError):
                 pass
 
@@ -157,10 +184,12 @@ class LiveNodeSupervisor:
                     pid = int(pid_file.read_text(encoding="utf-8").strip())
                 except ValueError:
                     pid = -1
-                if not is_pid_alive(pid):
+                if not is_pid_alive(pid, run_id=run_id):
                     dead = True
         if not dead:
             return None
+        _unlink_quiet(_pid_path(self._run_dir, run_id))
+        _unlink_quiet(_stop_flag_path(self._run_dir, run_id))
 
         with session_scope(self._session_factory) as session:
             row = session.get(LiveStrategyRunRow, run_id)

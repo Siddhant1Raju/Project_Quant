@@ -51,11 +51,12 @@ class RelayClient:
     def __init__(
         self,
         *,
-        base_url: str = "http://127.0.0.1:8000",
+        base_url: str | None = None,
         token: str | None = None,
         client: httpx.Client | None = None,
     ) -> None:
-        self._url = f"{base_url.rstrip('/')}/api/live/ws-relay"
+        resolved = base_url or os.environ.get("QUANT_WS_RELAY_URL", "http://127.0.0.1:8000")
+        self._url = f"{resolved.rstrip('/')}/api/live/ws-relay"
         self._token = token or get_or_create_relay_token()
         self._client = client
 
@@ -65,9 +66,9 @@ class RelayClient:
         headers = {RELAY_TOKEN_HEADER: self._token}
         try:
             if self._client is not None:
-                resp = self._client.post(self._url, json=body, headers=headers, timeout=2.0)
+                resp = self._client.post(self._url, json=body, headers=headers, timeout=1.0)
             else:
-                with httpx.Client(timeout=2.0) as http:
+                with httpx.Client(timeout=1.0) as http:
                     resp = http.post(self._url, json=body, headers=headers)
             return resp.status_code < 300
         except Exception:

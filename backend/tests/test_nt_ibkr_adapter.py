@@ -43,7 +43,7 @@ def test_resolve_ibkr_connection_defaults_paper_and_guards_ports() -> None:
     assert still_paper.mode == "paper" and still_paper.port == IBKR_PAPER_GATEWAY_PORT
 
     # Paper mode refuses live and non-standard ports unless explicitly overridden.
-    with pytest.raises(ValueError, match="Refusing IBKR port"):
+    with pytest.raises(ValueError, match="Refusing.*IBKR port"):
         resolve_ibkr_connection(
             {"account_code": "DU123456", "port": IBKR_LIVE_GATEWAY_PORT}, env_mode="paper"
         )

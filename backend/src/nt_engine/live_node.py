@@ -189,7 +189,7 @@ async def _run_live_async(run_id: str, stop_file: Path) -> None:
         node = build_live_trading_node(factory, run_id=run_id, stop_file=stop_file)
         with session_scope(factory) as session:
             row = session.get(LiveStrategyRunRow, run_id)
-            if row is not None:
+            if row is not None and row.status == "starting":
                 row.status = "running"
         run_task = asyncio.create_task(node.run_async())
         stopped_by_request = False
@@ -227,6 +227,8 @@ async def _run_live_async(run_id: str, stop_file: Path) -> None:
         if node is not None:
             with contextlib.suppress(Exception):
                 node.dispose()
+        with contextlib.suppress(Exception):
+            engine.dispose()
 
 
 def main() -> int:

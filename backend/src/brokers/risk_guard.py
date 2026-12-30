@@ -41,7 +41,7 @@ def get_or_create_risk_config(session: Session, account_id: str) -> RiskGuardCon
         allow_custom_scripts_live=False,
     )
     session.add(cfg)
-    session.commit()
+    session.flush()
     session.refresh(cfg)
     return cfg
 
@@ -98,6 +98,8 @@ def compute_live_position_notional(
     venue_symbol: str,
     reference_price: Decimal,
     multiplier: Decimal = Decimal("1"),
+    *,
+    signed: bool = False,
 ) -> Decimal:
     """Sum net executed live exposure across reconciled orders for (account_id, venue_symbol)."""
     if multiplier <= Decimal("0"):
@@ -116,7 +118,8 @@ def compute_live_position_notional(
     net_qty = Decimal("0")
     for r in rows:
         net_qty += r.executed_qty if r.side == "BUY" else -r.executed_qty
-    return abs(net_qty) * reference_price * multiplier
+    base_qty = net_qty if signed else abs(net_qty)
+    return base_qty * reference_price * multiplier
 
 
 def validate_pre_trade_risk(
@@ -139,6 +142,10 @@ def validate_pre_trade_risk(
     """
     if multiplier <= Decimal("0"):
         raise RiskViolationError(f"Invalid contract multiplier ({multiplier})")
+    if qty <= Decimal("0"):
+        raise RiskViolationError(f"Invalid order quantity ({qty}); must be > 0")
+    if price <= Decimal("0"):
+        raise RiskViolationError(f"Invalid order price ({price}); must be > 0")
     cfg = get_or_create_risk_config(session, account_id)
     if cfg.kill_switch_active:
         raise RiskViolationError("Kill-switch is active; live order execution is halted")
@@ -146,6 +153,13 @@ def validate_pre_trade_risk(
     if script_id is not None:
         assert_live_script_allowed(session, script_id)
 
+    if cfg.daily_drawdown_limit_pct > Decimal("0"):
+        acct = session.get(AccountRow, account_id)
+        if acct is None or acct.initial_cash <= Decimal("0"):
+            raise RiskViolationError(
+                f"Account '{account_id}' has initial_cash <= 0; "
+                "seed starting equity before live trading so daily drawdown guard is active"
+            )
     daily_dd_pct = compute_daily_drawdown_pct(session, account_id)
     if cfg.daily_drawdown_limit_pct > Decimal("0") and daily_dd_pct >= cfg.daily_drawdown_limit_pct:
         cfg.kill_switch_active = True

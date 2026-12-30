@@ -31,8 +31,14 @@ def deterministic_order_id(account_id: str, client_order_id: str) -> str:
     return str(uuid.uuid5(_ORDER_NS, f"{account_id}:{client_order_id}"))
 
 
-def deterministic_fill_id(exchange_trade_id: str) -> str:
-    return str(uuid.uuid5(_FILL_NS, exchange_trade_id))
+def deterministic_fill_id(
+    exchange_trade_id: str,
+    *,
+    account_id: str = "",
+    instrument_id: str = "",
+) -> str:
+    key = f"{account_id}:{instrument_id}:{exchange_trade_id}" if account_id else exchange_trade_id
+    return str(uuid.uuid5(_FILL_NS, key))
 
 
 def deterministic_position_id(account_id: str, instrument_id: str) -> str:
@@ -71,7 +77,11 @@ def persist_order_filled(
     ``order.filled_qty`` or corrupt ``avg_fill_price``.
     """
     existing_fill = session.execute(
-        select(FillRow).where(FillRow.exchange_trade_id == exchange_trade_id)
+        select(FillRow).where(
+            FillRow.account_id == account_id,
+            FillRow.instrument_id == instrument_id,
+            FillRow.exchange_trade_id == exchange_trade_id,
+        )
     ).scalar_one_or_none()
     if existing_fill is not None:
         existing_order = session.get(OrderRow, existing_fill.order_id)
@@ -87,6 +97,7 @@ def persist_order_filled(
         )
     ).scalar_one_or_none()
     if order is None:
+        target_qty = order_qty if order_qty is not None else qty
         order = OrderRow(
             id=order_id,
             account_id=account_id,
@@ -94,9 +105,9 @@ def persist_order_filled(
             client_order_id=client_order_id,
             side=side.upper(),
             order_type=order_type.upper(),
-            qty=order_qty if order_qty is not None else qty,
+            qty=target_qty,
             price=fill_price,
-            status="FILLED",
+            status="FILLED" if qty >= target_qty else "PARTIALLY_FILLED",
             filled_qty=qty,
             avg_fill_price=fill_price,
             created_at=occurred_at,
@@ -109,12 +120,15 @@ def persist_order_filled(
             order.avg_fill_price = (prev_val + fill_price * qty) / total_filled
         order.filled_qty = total_filled
         order.qty = max(order.qty, order_qty or total_filled)
-        order.status = "FILLED"
+        order.status = "FILLED" if total_filled >= order.qty else "PARTIALLY_FILLED"
     session.flush()
 
     notional = fill_price * qty
+    scoped_key = f"{account_id}:{instrument_id}:{exchange_trade_id}"
     fill = FillRow(
-        id=deterministic_fill_id(exchange_trade_id),
+        id=deterministic_fill_id(
+            exchange_trade_id, account_id=account_id, instrument_id=instrument_id
+        ),
         order_id=order.id,
         account_id=account_id,
         instrument_id=instrument_id,
@@ -137,7 +151,7 @@ def persist_order_filled(
             acct.cash = cash_after
         net_delta = realized_pnl - fee
         ledger_kind = "fill_buy" if side.upper() == "BUY" else "fill_sell"
-        ledger_id = str(uuid.uuid5(_LEDGER_NS, exchange_trade_id))
+        ledger_id = str(uuid.uuid5(_LEDGER_NS, scoped_key))
         if session.get(LedgerEntryRow, ledger_id) is None:
             session.add(
                 LedgerEntryRow(
@@ -216,14 +230,16 @@ def position_to_dict(
     *,
     mark_price: Decimal | None = None,
     leverage: Decimal = Decimal("1"),
+    multiplier: Decimal = Decimal("1"),
 ) -> dict[str, Any]:
     entry = Decimal(row.avg_entry)
     qty = Decimal(row.qty)
-    notional = entry * qty
+    notional = entry * qty * multiplier
     margin = notional / leverage if leverage > 0 else notional
     upnl = Decimal("0")
     if mark_price is not None:
-        upnl = (mark_price - entry) * qty if row.side == "LONG" else (entry - mark_price) * qty
+        delta = (mark_price - entry) if row.side == "LONG" else (entry - mark_price)
+        upnl = delta * qty * multiplier
     return {
         "id": row.id,
         "account_id": row.account_id,
