@@ -3,18 +3,30 @@
 from __future__ import annotations
 
 from decimal import Decimal
+from pathlib import Path
 
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
+from nt_engine.live_guard import attach_live_guards
 from nt_engine.persistence import (
     fill_to_dict,
+    live_close_realized_pnl,
     order_to_dict,
     persist_order_filled,
     position_to_dict,
     sync_position_row,
 )
-from quant_engine.db.models import AccountRow, Base, FillRow, Instrument, OrderRow, PositionRow
+from nt_engine.ws_bridge import RelayClient
+from quant_engine.db.models import (
+    AccountRow,
+    Base,
+    FillRow,
+    Instrument,
+    LedgerEntryRow,
+    OrderRow,
+    PositionRow,
+)
 
 
 def _make_sqlite_sf() -> sessionmaker:  # type: ignore[type-arg]
@@ -184,4 +196,135 @@ def test_sync_position_row_tracks_short_pnl_margin_and_close() -> None:
         session.commit()
         assert ev2 == "PositionClosed"
         assert row2 is None
+        assert session.execute(select(PositionRow)).scalars().all() == []
+
+
+def test_live_close_realized_pnl_uses_persisted_position() -> None:
+    sf = _make_sqlite_sf()
+    with sf() as session:
+        sync_position_row(
+            session,
+            account_id="live-1",
+            instrument_id="binance_futures:BTCUSDT",
+            signed_qty=Decimal("0.0051"),
+            avg_entry=Decimal("48650.10"),
+        )
+        # Closing SELL after a node restart: in-memory capture state is empty, DB has the entry.
+        pnl = live_close_realized_pnl(
+            session,
+            "live-1",
+            "binance_futures:BTCUSDT",
+            "SELL",
+            Decimal("48718.70"),
+            Decimal("0.0051"),
+        )
+        assert pnl == Decimal("0.34986")
+        # Same-side fill is an entry, not a close.
+        assert live_close_realized_pnl(
+            session, "live-1", "binance_futures:BTCUSDT", "BUY", Decimal("48700"), Decimal("0.001")
+        ) == Decimal("0")
+        # Short close with multiplier and over-sized qty (clamped to prior qty).
+        prior = session.execute(select(PositionRow)).scalar_one()
+        prior.side = "SHORT"
+        prior.qty = Decimal("2")
+        prior.avg_entry = Decimal("100")
+        assert live_close_realized_pnl(
+            session,
+            "live-1",
+            "binance_futures:BTCUSDT",
+            "BUY",
+            Decimal("90"),
+            Decimal("3"),
+            Decimal("50"),
+        ) == Decimal("1000")
+
+
+def test_guarded_fill_persists_close_pnl_after_node_restart() -> None:
+    sf = _make_sqlite_sf()
+    with sf() as session:
+        sync_position_row(
+            session,
+            account_id="live-1",
+            instrument_id="binance_futures:BTCUSDT",
+            signed_qty=Decimal("0.0051"),
+            avg_entry=Decimal("48650.10"),
+        )
+        session.commit()
+
+    class _Order:
+        quantity = Decimal("0.0051")
+
+    class _Cache:
+        def order(self, _cid: object) -> _Order:
+            return _Order()
+
+        def position(self, _pid: object) -> None:
+            return None
+
+    class _Strategy:
+        _instrument_id = "BTCUSDT-PERP.BINANCE"
+        captured_fills: tuple[object, ...] = ()
+        cache = _Cache()
+
+        def _signed_position_qty(self) -> Decimal:
+            return Decimal("0")
+
+        def _current_equity_and_cash(self) -> tuple[Decimal, Decimal]:
+            return Decimal("4999.89"), Decimal("4999.75576932")
+
+        def cancel_all_orders(self, _i: object) -> None:
+            return None
+
+        def on_bar(self, _b: object) -> None:
+            return None
+
+        def on_order_filled(self, _e: object) -> None:
+            return None
+
+        def submit_order(self, _o: object) -> None:
+            return None
+
+        def submit_order_list(self, _l: object) -> None:
+            return None
+
+        def modify_order(self, _o: object, **_kw: object) -> None:
+            return None
+
+    class _Px:
+        def __init__(self, value: str) -> None:
+            self._v = Decimal(value)
+
+        def as_decimal(self) -> Decimal:
+            return self._v
+
+    class _Event:
+        trade_id = "T-CLOSE-1"
+        client_order_id = "cid-close-1"
+        position_id = None
+        order_side = "SELL"
+        order_type = "MARKET"
+        last_px = _Px("48718.70")
+        last_qty = _Px("0.0051")
+        commission = _Px("0.09938614")
+        ts_event = 1_798_620_000_000_000_000
+
+    strat = _Strategy()
+    attach_live_guards(
+        strat,
+        session_factory=sf,
+        relay=RelayClient(),
+        account_id="live-1",
+        script_id="sma_crossover",
+        instrument_db_id="binance_futures:BTCUSDT",
+        venue_symbol="BTCUSDT",
+        display_symbol="BTCUSDT",
+        stop_file=Path("/tmp/does-not-exist-stop-flag"),
+    )
+    strat.on_order_filled(_Event())
+
+    with sf() as session:
+        fill = session.execute(select(FillRow)).scalar_one()
+        assert fill.realized_pnl == Decimal("0.34986")
+        ledger = session.execute(select(LedgerEntryRow)).scalar_one()
+        assert ledger.amount == Decimal("0.34986") - Decimal("0.09938614")
         assert session.execute(select(PositionRow)).scalars().all() == []

@@ -17,6 +17,7 @@ from nt_engine.live_guard_helpers import parse_side as _parse_side
 from nt_engine.live_guard_helpers import to_dec as _to_dec
 from nt_engine.persistence import (
     fill_to_dict,
+    live_close_realized_pnl,
     persist_order_filled,
     position_to_dict,
     sync_position_row,
@@ -234,17 +235,19 @@ def attach_live_guards(
         ord_obj = (
             cache.order(event.client_order_id) if (cache and hasattr(cache, "order")) else None
         )
-        parent_qty = (
-            _to_dec(ord_obj.quantity) if (ord_obj and hasattr(ord_obj, "quantity")) else None
-        )
+        parent_qty = _to_dec(getattr(ord_obj, "quantity", 0)) if ord_obj is not None else None
         _eq, cash = strategy._current_equity_and_cash()
         side = _parse_side(getattr(event, "order_side", ""))
         ot_raw = getattr(event, "order_type", "MARKET")
         order_type = getattr(ot_raw, "name", str(ot_raw)).upper()
-        realized_pnl = (
-            strategy.captured_fills[-1].realized_pnl if strategy.captured_fills else Decimal("0")
-        )
+        fill_px = event.last_px.as_decimal()
+        fill_qty = event.last_qty.as_decimal()
         with session_scope(session_factory) as session:
+            realized_pnl = live_close_realized_pnl(
+                session, account_id, instrument_db_id, side, fill_px, fill_qty, multiplier
+            )
+            if realized_pnl == 0 and strategy.captured_fills:
+                realized_pnl = strategy.captured_fills[-1].realized_pnl
             _o, fill, created = persist_order_filled(
                 session,
                 account_id=account_id,
@@ -253,8 +256,8 @@ def attach_live_guards(
                 exchange_trade_id=trade_id,
                 side=side,
                 order_type=order_type,
-                fill_price=event.last_px.as_decimal(),
-                qty=event.last_qty.as_decimal(),
+                fill_price=fill_px,
+                qty=fill_qty,
                 fee=event.commission.as_decimal(),
                 realized_pnl=realized_pnl,
                 ts_event_ns=int(event.ts_event),

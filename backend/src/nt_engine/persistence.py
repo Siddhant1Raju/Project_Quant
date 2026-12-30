@@ -190,6 +190,42 @@ def persist_order_filled(
     return order, fill, True
 
 
+def live_close_realized_pnl(
+    session: Session,
+    account_id: str,
+    instrument_id: str,
+    fill_side: str,
+    fill_price: Decimal,
+    qty: Decimal,
+    multiplier: Decimal = Decimal("1"),
+) -> Decimal:
+    """Gross realized PnL for a live fill closing/reducing the stored DB position.
+
+    Uses the persisted PositionRow (survives node restarts/reconciliations) instead of the
+    strategy's in-memory FillCaptureState, which is empty after a restart and misclassified a
+    restored position's closing fill as an entry (realized_pnl persisted as 0).
+    """
+    prior = session.execute(
+        select(PositionRow).where(
+            PositionRow.account_id == account_id,
+            PositionRow.instrument_id == instrument_id,
+        )
+    ).scalar_one_or_none()
+    if prior is None or prior.qty <= 0 or prior.avg_entry is None or prior.avg_entry <= 0:
+        return Decimal("0")
+    side, prior_side = fill_side.upper(), prior.side.upper()
+    is_close = (side == "SELL" and prior_side == "LONG") or (
+        side == "BUY" and prior_side == "SHORT"
+    )
+    if not is_close:
+        return Decimal("0")
+    closed_qty = min(qty, prior.qty)
+    price_diff = (
+        fill_price - prior.avg_entry if prior_side == "LONG" else prior.avg_entry - fill_price
+    )
+    return price_diff * closed_qty * multiplier
+
+
 def sync_position_row(
     session: Session,
     *,

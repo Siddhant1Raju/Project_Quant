@@ -172,8 +172,11 @@ def run_nautilus_backtest_df(
             funding_model = "simulation_module"
     elif is_equity and dividends:
         div_mod = build_dividend_module(
-            dividends, instrument_id=instrument.id, quote_currency=quote_code,
-            start_ts_ns=t0, end_ts_ns=t1,
+            dividends,
+            instrument_id=instrument.id,
+            quote_currency=quote_code,
+            start_ts_ns=t0,
+            end_ts_ns=t1,
         )
         if div_mod is not None:
             modules.append(div_mod)
@@ -193,9 +196,7 @@ def run_nautilus_backtest_df(
         margin_mod = (
             StandardMarginModel() if is_dated else (LeveragedMarginModel() if is_futures else None)
         )
-        fill_mod = (
-            OneTickSlippageFillModel() if params.get("slippage_mode") == "one_tick" else None
-        )
+        fill_mod = OneTickSlippageFillModel() if params.get("slippage_mode") == "one_tick" else None
         engine.add_venue(
             venue=venue,
             oms_type=OmsType.NETTING,
@@ -226,8 +227,15 @@ def run_nautilus_backtest_df(
         else:
             leverage = Decimal(str(params.get("leverage", 5))) if is_futures else Decimal("1")
         strategy = _build_strategy(
-            payload, df, venue=venue, instrument=instrument, bar_type=bar_type,
-            quote_currency=quote_code, leverage=leverage, is_futures=is_margin, params=params,
+            payload,
+            df,
+            venue=venue,
+            instrument=instrument,
+            bar_type=bar_type,
+            quote_currency=quote_code,
+            leverage=leverage,
+            is_futures=is_margin,
+            params=params,
         )
         engine.add_strategy(strategy)
         engine.run()
