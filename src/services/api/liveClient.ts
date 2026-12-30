@@ -69,15 +69,10 @@ export const liveApi = {
       body: JSON.stringify(body),
     }),
 
-  killAll: (body: { account_id?: string; credential_id?: string; symbols?: string[]; testnet?: boolean }) =>
-    request<{ kill_switch_active: boolean; exchange_cancel_requests: number; local_records_canceled: number }>(
+  killAll: (body: { account_id: string }) =>
+    request<{ kill_switch_active: boolean; node_notified: boolean; local_records_canceled: number }>(
       "/live/kill-all",
       { method: "POST", body: JSON.stringify(body) },
-    ),
-
-  clockCheck: (venue: "binance_spot" | "binance_futures" = "binance_spot", testnet = true) =>
-    request<{ server_time_ms: number; local_time_ms: number; drift_ms: number; ok: boolean }>(
-      `/live/clock-check?venue=${venue}&testnet=${testnet}`,
     ),
 
   listCredentials: () => request<BrokerCredentialDto[]>("/live/credentials"),
@@ -100,16 +95,6 @@ export const liveApi = {
     request<LiveOrderDto[]>(
       `/live/orders${accountId ? `?account_id=${encodeURIComponent(accountId)}` : ""}`,
     ),
-
-  reconcileOrders: (credentialId: string, testnet = true, accountId?: string) =>
-    request<LiveOrderDto[]>("/live/reconcile", {
-      method: "POST",
-      body: JSON.stringify({
-        credential_id: credentialId,
-        testnet,
-        ...(accountId ? { account_id: accountId } : {}),
-      }),
-    }),
 
   getFuturesStatus: (symbol: string) =>
     request<FuturesStatusDto>(`/futures/status?symbol=${encodeURIComponent(symbol)}`),

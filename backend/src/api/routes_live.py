@@ -1,10 +1,9 @@
-"""Phase 6 FastAPI routes: Risk Guard, encrypted credentials, live orders/kill-all, & Futures."""
+"""FastAPI routes: Risk Guard, encrypted credentials, live order history, and Kill-All."""
 
 from __future__ import annotations
 
 from typing import Any
 
-import httpx
 from fastapi import APIRouter, HTTPException, Query, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
@@ -12,29 +11,12 @@ from sqlalchemy.orm import Session, sessionmaker
 from api.routes_live_schemas import (
     DEFAULT_PAPER_ACCOUNT_ID,
     KillAllRequest,
-    PlaceLiveOrderRequest,
-    ReconcileRequest,
     RiskConfigUpdateRequest,
     StoreCredentialRequest,
 )
-from brokers.binance_live import (
-    BINANCE_FUTURES_TESTNET,
-    BINANCE_SPOT_TESTNET,
-    ClockDriftError,
-    cancel_all_live_orders,
-    check_clock_sync,
-    fetch_server_price,
-    place_live_order,
-    reconcile_unknown_orders,
-)
-from brokers.binance_signing import to_reconciliation_dict
 from brokers.credentials import decrypt_credentials, mask_api_key, store_broker_credential
-from brokers.risk_guard import (
-    RiskViolationError,
-    get_or_create_risk_config,
-    read_risk_config_dict,
-)
-from quant_engine.db.models import BrokerCredentialRow, LiveOrderReconciliationRow
+from brokers.risk_guard import get_or_create_risk_config, read_risk_config_dict
+from quant_engine.db.models import AccountRow, BrokerCredentialRow, LiveOrderReconciliationRow
 
 router = APIRouter(prefix="/api", tags=["live"])
 
@@ -44,20 +26,23 @@ def _sf(request: Request) -> sessionmaker[Session]:
     return factory
 
 
-def _http_client(request: Request) -> httpx.Client | None:
-    return getattr(request.app.state, "live_http_client", None)
-
-
-def _venue_base_url(venue: str, testnet: bool) -> str:
-    is_futures = "futures" in venue
-    if testnet:
-        return BINANCE_FUTURES_TESTNET if is_futures else BINANCE_SPOT_TESTNET
-    return "https://fapi.binance.com" if is_futures else "https://api.binance.com"
-
-
-def _norm_futures_symbol(symbol: str) -> str:
-    upper = symbol.strip().upper()
-    return f"{upper}T" if upper.endswith("USD") and not upper.endswith("USDT") else upper
+def _to_reconciliation_dict(row: LiveOrderReconciliationRow) -> dict[str, Any]:
+    return {
+        "id": row.id,
+        "account_id": row.account_id,
+        "venue": row.venue,
+        "venue_symbol": row.venue_symbol,
+        "client_order_id": row.client_order_id,
+        "exchange_order_id": row.exchange_order_id,
+        "side": row.side,
+        "order_type": row.order_type,
+        "requested_qty": float(row.requested_qty),
+        "executed_qty": float(row.executed_qty),
+        "avg_fill_price": float(row.avg_fill_price) if row.avg_fill_price is not None else None,
+        "state": row.state,
+        "last_error": row.last_error,
+        "updated_at": row.updated_at.isoformat(),
+    }
 
 
 @router.get("/live/risk-config")
@@ -71,6 +56,8 @@ def get_risk_config(
 @router.put("/live/risk-config")
 def update_risk_config(body: RiskConfigUpdateRequest, request: Request) -> dict[str, Any]:
     with _sf(request)() as session:
+        if session.get(AccountRow, body.account_id) is None:
+            raise HTTPException(status_code=404, detail=f"Unknown account_id '{body.account_id}'")
         cfg = get_or_create_risk_config(session, body.account_id)
         cfg.max_order_notional = body.max_order_notional
         cfg.max_position_notional = body.max_position_notional
@@ -150,26 +137,6 @@ def delete_credential(credential_id: str, request: Request) -> dict[str, bool]:
         return {"deleted": True}
 
 
-@router.get("/live/clock-check")
-def live_clock_check(
-    request: Request,
-    venue: str = Query(default="binance_spot"),
-    testnet: bool = Query(default=True),
-) -> dict[str, Any]:
-    base_url = _venue_base_url(venue, testnet)
-    injected = _http_client(request)
-    http = injected or httpx.Client(timeout=4.0)
-    try:
-        return check_clock_sync(http, base_url, is_futures=("futures" in venue))
-    except ClockDriftError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Clock check failed: {exc}") from exc
-    finally:
-        if injected is None:
-            http.close()
-
-
 @router.get("/live/orders")
 def list_live_orders(
     request: Request, account_id: str = Query(default=DEFAULT_PAPER_ACCOUNT_ID)
@@ -185,108 +152,38 @@ def list_live_orders(
             .scalars()
             .all()
         )
-        return [to_reconciliation_dict(r) for r in rows]
-
-
-@router.post("/live/orders")
-def submit_live_order(body: PlaceLiveOrderRequest, request: Request) -> dict[str, Any]:
-    venue_sym = _norm_futures_symbol(body.symbol)
-    injected = _http_client(request)
-    http = injected or httpx.Client(timeout=5.0)
-    try:
-        with _sf(request)() as session:
-            cred = session.get(BrokerCredentialRow, body.credential_id)
-            if cred is None:
-                raise HTTPException(status_code=404, detail="Unknown credential_id")
-            api_key, api_secret = decrypt_credentials(cred.encrypted_payload)
-            base_url = _venue_base_url(cred.venue, body.testnet)
-            server_px = fetch_server_price(
-                http, base_url, is_futures="futures" in cred.venue, symbol=venue_sym
-            )
-            return place_live_order(
-                session,
-                http,
-                account_id=body.account_id,
-                venue=cred.venue,
-                venue_symbol=venue_sym,
-                display_symbol=body.symbol.strip().upper(),
-                side=body.side,
-                qty=body.qty,
-                reference_price=server_px,
-                api_key=api_key,
-                api_secret=api_secret,
-                base_url=base_url,
-                client_order_id=body.client_order_id,
-                order_type=body.order_type,
-                script_id=body.script_id,
-            )
-    except RiskViolationError as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
-    except ClockDriftError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except httpx.HTTPStatusError as exc:
-        raise HTTPException(status_code=400, detail=exc.response.text[:300]) from exc
-    finally:
-        if injected is None:
-            http.close()
-
-
-@router.post("/live/reconcile")
-def trigger_reconciliation(body: ReconcileRequest, request: Request) -> list[dict[str, Any]]:
-    injected = _http_client(request)
-    http = injected or httpx.Client(timeout=5.0)
-    try:
-        with _sf(request)() as session:
-            cred = session.get(BrokerCredentialRow, body.credential_id)
-            if cred is None:
-                raise HTTPException(status_code=404, detail="Unknown credential_id")
-            api_key, api_secret = decrypt_credentials(cred.encrypted_payload)
-            return reconcile_unknown_orders(
-                session,
-                http,
-                account_id=body.account_id,
-                venue=cred.venue,
-                api_key=api_key,
-                api_secret=api_secret,
-                base_url=_venue_base_url(cred.venue, body.testnet),
-            )
-    except ClockDriftError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except httpx.HTTPStatusError as exc:
-        raise HTTPException(status_code=400, detail=exc.response.text[:300]) from exc
-    finally:
-        if injected is None:
-            http.close()
+        return [_to_reconciliation_dict(r) for r in rows]
 
 
 @router.post("/live/kill-all")
 def emergency_kill_all(body: KillAllRequest, request: Request) -> dict[str, Any]:
-    injected = _http_client(request)
-    http = injected or httpx.Client(timeout=5.0)
-    try:
-        with _sf(request)() as session:
-            venue = "binance_spot"
-            api_key: str | None = None
-            api_secret: str | None = None
-            if body.credential_id:
-                cred = session.get(BrokerCredentialRow, body.credential_id)
-                if cred is None:
-                    raise HTTPException(status_code=404, detail="Unknown credential_id")
-                venue = cred.venue
-                api_key, api_secret = decrypt_credentials(cred.encrypted_payload)
-            syms = [_norm_futures_symbol(s) for s in body.symbols]
-            if hasattr(request.app.state, "live_supervisor"):
-                request.app.state.live_supervisor.request_stop_for_account(body.account_id)
-            return cancel_all_live_orders(
-                session,
-                http,
-                account_id=body.account_id,
-                venue=venue,
-                symbols=syms,
-                api_key=api_key,
-                api_secret=api_secret,
-                base_url=_venue_base_url(venue, body.testnet),
+    with _sf(request)() as session:
+        if session.get(AccountRow, body.account_id) is None:
+            raise HTTPException(status_code=404, detail=f"Unknown account_id '{body.account_id}'")
+        cfg = get_or_create_risk_config(session, body.account_id)
+        cfg.kill_switch_active = True
+        pending = (
+            session.execute(
+                select(LiveOrderReconciliationRow).where(
+                    LiveOrderReconciliationRow.account_id == body.account_id,
+                    LiveOrderReconciliationRow.state.in_(("placed", "unknown")),
+                )
             )
-    finally:
-        if injected is None:
-            http.close()
+            .scalars()
+            .all()
+        )
+        for row in pending:
+            row.state = "canceled"
+        session.commit()
+        canceled = len(pending)
+
+    stopped_count = 0
+    if hasattr(request.app.state, "live_supervisor"):
+        stopped_count = int(
+            request.app.state.live_supervisor.request_stop_for_account(body.account_id)
+        )
+    return {
+        "kill_switch_active": True,
+        "node_notified": stopped_count > 0,
+        "local_records_canceled": canceled,
+    }

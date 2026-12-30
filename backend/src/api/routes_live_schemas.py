@@ -26,30 +26,8 @@ class StoreCredentialRequest(BaseModel):
     api_secret: str = Field(..., min_length=4, max_length=256)
 
 
-class PlaceLiveOrderRequest(BaseModel):
-    account_id: str = DEFAULT_PAPER_ACCOUNT_ID
-    credential_id: str = Field(..., min_length=1, max_length=64)
-    symbol: str = Field(..., min_length=1, max_length=32)
-    side: str = Field(..., pattern="^(BUY|SELL)$")
-    qty: Decimal = Field(..., gt=Decimal("0"))
-    reference_price: Decimal = Field(..., gt=Decimal("0"))
-    order_type: str = Field(default="MARKET")
-    client_order_id: str | None = Field(default=None, max_length=64)
-    script_id: str | None = Field(default=None, max_length=64)
-    testnet: bool = True
-
-
-class ReconcileRequest(BaseModel):
-    account_id: str = DEFAULT_PAPER_ACCOUNT_ID
-    credential_id: str = Field(..., min_length=1, max_length=64)
-    testnet: bool = True
-
-
 class KillAllRequest(BaseModel):
     account_id: str = Field(..., min_length=1, max_length=64)
-    credential_id: str | None = Field(default=None, max_length=64)
-    symbols: list[str] = Field(default_factory=list)
-    testnet: bool = True
 
 
 class FuturesIngestRequest(BaseModel):

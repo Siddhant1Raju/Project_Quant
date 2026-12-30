@@ -2,7 +2,7 @@
 
 > **Status**: Phase 4A (`Equity` + `DividendModule`), Phase 4B (`FuturesContract` + `cme`/`comex`/`nymex` + `runner.py` + `futures_roll_exec.py` + `rollover.py` + `cme_calendar.py` + multiplier `RiskGuard`), and Phase 4C wrapper/extra (`backend/pyproject.toml` optional `ibkr` extra pinning `nautilus_trader[ib]==1.231.0`, `nt_engine/adapters/ibkr.py`, client_id allocator, `(venue, account_code)` account isolation) implemented. Paper IB Gateway (`4002`) smoke test & `live_node.py` IBKR dispatch pending live Gateway credentials.
 > **Prerequisite**: NautilusTrader `1.231.0` migration Phases 1, 1.5, 2, and 3 complete on `main` (`025101d`).
-> **Phase 3.5 note**: Legacy manual Binance REST (`brokers/binance_live.py`, `binance_signing.py`, manual `/api/live/orders` & `/api/live/reconcile`) stays until the §10.6 DEMO/testnet smoke test has run cleanly.
+> **Phase 3.5 complete**: Legacy manual Binance REST (`brokers/binance_live.py`, `binance_signing.py`, `POST /api/live/orders`, `POST /api/live/reconcile`, `GET /api/live/clock-check`) deleted after the Binance USD-M DEMO smoke test passed cleanly with real numeric trade IDs, fees, realized PnL, Postgres mirroring, and WS relay.
 
 ---
 

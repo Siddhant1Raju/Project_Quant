@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertOctagon, Clock, Database, RefreshCw, ShieldAlert } from "lucide-react";
+import { AlertOctagon, Database, ShieldAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -8,7 +8,6 @@ import {
   liveApi,
   type BrokerCredentialDto,
   type FuturesStatusDto,
-  type LiveOrderDto,
   type LiveStrategyRunDto,
   type RiskGuardConfigDto,
 } from "../../../services/api/liveClient.ts";
@@ -34,7 +33,6 @@ export function LiveRiskOpsTab({ selectedSymbol }: LiveRiskOpsTabProps) {
   const [whitelist, setWhitelist] = useState("");
   const [riskDirty, setRiskDirty] = useState(false);
   const [creds, setCreds] = useState<BrokerCredentialDto[]>([]);
-  const [orders, setOrders] = useState<LiveOrderDto[]>([]);
   const [runs, setRuns] = useState<LiveStrategyRunDto[]>([]);
   const [futuresStatus, setFuturesStatus] = useState<FuturesStatusDto | null>(null);
   const [busy, setBusy] = useState(false);
@@ -54,10 +52,9 @@ export function LiveRiskOpsTab({ selectedSymbol }: LiveRiskOpsTabProps) {
   const loadAll = useCallback(async (forceRiskSync = false) => {
     const sym = selectedSymRef.current;
     const aid = accountIdRef.current;
-    const [rRes, cRes, oRes, fRes, sRes] = await Promise.allSettled([
+    const [rRes, cRes, fRes, sRes] = await Promise.allSettled([
       liveApi.getRiskConfig(aid),
       liveApi.listCredentials(),
-      liveApi.listLiveOrders(aid),
       liveApi.getFuturesStatus(sym),
       liveApi.listLiveStrategies(),
     ]);
@@ -72,7 +69,6 @@ export function LiveRiskOpsTab({ selectedSymbol }: LiveRiskOpsTabProps) {
       }
     }
     if (cRes.status === "fulfilled") setCreds(cRes.value);
-    if (oRes.status === "fulfilled") setOrders(oRes.value);
     if (fRes.status === "fulfilled") setFuturesStatus(fRes.value);
     if (sRes.status === "fulfilled") setRuns(sRes.value);
   }, []);
@@ -95,12 +91,7 @@ export function LiveRiskOpsTab({ selectedSymbol }: LiveRiskOpsTabProps) {
     return () => window.clearInterval(id);
   }, [hasActiveRun, loadAll]);
 
-  const activeRun =
-    runs.find((r) => r.status === "starting" || r.status === "running") ?? runs[0];
   const futuresCred = creds.find((c) => c.venue === "binance_futures");
-  const targetVenue = activeRun?.venue ?? "binance_futures";
-  const activeCred = creds.find((c) => c.venue === targetVenue);
-  const isTestnet = String(activeRun?.params?.environment ?? "DEMO").toUpperCase() !== "LIVE";
   const hasFuturesCred = Boolean(futuresCred);
   const normSym = selectedSymbol.toUpperCase();
   const isCryptoUsd =
@@ -136,38 +127,16 @@ export function LiveRiskOpsTab({ selectedSymbol }: LiveRiskOpsTabProps) {
   const handleKillAll = async () => {
     setBusy(true);
     try {
-      const syms = Array.from(
-        new Set(
-          [selectedSymbol, ...orders.map((o) => o.venue_symbol), ...(risk?.symbol_whitelist ?? [])].filter(
-            Boolean,
-          ),
-        ),
-      );
-      const res = await liveApi.killAll({
-        account_id: liveAccountId,
-        credential_id: activeCred?.id,
-        symbols: syms,
-        testnet: isTestnet,
-      });
+      const res = await liveApi.killAll({ account_id: liveAccountId });
       toast.warning(
         "Kill-All Engaged",
-        `Kill switch active on ${liveAccountId.slice(-4)} (${res.local_records_canceled} orders halted)`,
+        `Kill switch active on ${liveAccountId.slice(-4)} (${res.local_records_canceled} orders halted${res.node_notified ? ", live node signaled" : ""})`,
       );
       await loadAll(true);
     } catch (e) {
       toast.error("Kill-All Failed", e instanceof Error ? e.message : "Error");
     } finally {
       setBusy(false);
-    }
-  };
-
-  const handleClockCheck = async () => {
-    try {
-      const venue = hasFuturesCred ? "binance_futures" : "binance_spot";
-      const res = await liveApi.clockCheck(venue, true);
-      toast.success("Clock Synced", `Drift ${res.drift_ms}ms vs Binance Testnet (${venue})`);
-    } catch (e) {
-      toast.error("Clock Check Failed", e instanceof Error ? e.message : "Error");
     }
   };
 
@@ -237,28 +206,6 @@ export function LiveRiskOpsTab({ selectedSymbol }: LiveRiskOpsTabProps) {
           <Database className="h-3 w-3" />
           Ingest USDⓈ-M Funding/Mark
         </Button>
-        <Button size="sm" variant="outline" onClick={() => void handleClockCheck()} className="h-6 px-2 text-xs gap-1">
-          <Clock className="h-3 w-3" />
-          Clock Sync
-        </Button>
-        {activeCred && (
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() =>
-              void liveApi
-                .reconcileOrders(activeCred.id, isTestnet, liveAccountId)
-                .then(() => loadAll())
-                .catch((e: unknown) =>
-                  toast.error("Reconcile Failed", e instanceof Error ? e.message : "Error"),
-                )
-            }
-            className="h-6 px-2 text-xs gap-1"
-          >
-            <RefreshCw className="h-3 w-3" />
-            Reconcile ({orders.filter((o) => o.state === "unknown").length} unknown)
-          </Button>
-        )}
       </div>
 
       <LiveNodesCard
