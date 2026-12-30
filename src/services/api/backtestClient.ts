@@ -54,6 +54,7 @@ export interface BacktestTradeDto {
   notional: string;
   fee: string;
   realized_pnl: string;
+  is_close?: boolean;
 }
 
 export interface BacktestArtifactsDto {

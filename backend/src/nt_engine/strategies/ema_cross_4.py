@@ -58,6 +58,8 @@ class EmaCross4Strategy(QuantBaseStrategy):
             multiplier=multiplier,
         )
         cfg = params or {}
+        if bool(cfg.get("allow_short", False)):
+            raise ValueError("ema_cross_4 does not support allow_short=True")
         p1 = int(cfg.get("ema1", config.ema1))
         p2 = int(cfg.get("ema2", config.ema2))
         p3 = int(cfg.get("ema3", config.ema3))

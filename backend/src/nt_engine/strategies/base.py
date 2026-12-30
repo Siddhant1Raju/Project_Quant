@@ -114,7 +114,13 @@ class QuantBaseStrategy(Strategy):  # type: ignore[misc]
     def on_order_filled(self, event: OrderFilled) -> None:
         pos = self.cache.position(event.position_id) if event.position_id is not None else None
         equity, cash = self._current_equity_and_cash()
-        capture_fill_event(self._fill_state, event, position=pos, cash_after=cash)
+        capture_fill_event(
+            self._fill_state,
+            event,
+            position=pos,
+            cash_after=cash,
+            multiplier=self._multiplier,
+        )
         # Only refresh latest bar-close point for MARKET orders submitted on that exact bar.
         # Intrabar SL/TP fills arrive before on_bar(bar_t) and must not overwrite bar t-1.
         if (

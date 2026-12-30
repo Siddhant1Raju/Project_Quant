@@ -149,38 +149,46 @@ class SignalReplayStrategy(QuantBaseStrategy):
 
     def on_order_filled(self, event: Any) -> None:
         super().on_order_filled(event)
-        # When an exit closes the position flat, cancel any resting sibling SL/TP leg.
-        if self._signed_position_qty() == 0:
+        signed_qty = self._signed_position_qty()
+        if signed_qty == 0:
             self.cancel_all_orders(self._instrument_id)
             self._pending_brackets = None
             return
-        # Attach SL/TP exits strictly post-fill (tp_post_only=False) for both long & short entries.
-        if self._pending_brackets is not None:
-            exit_side, sl_dec, tp_dec = self._pending_brackets
-            expected_entry = OrderSide.BUY if exit_side == OrderSide.SELL else OrderSide.SELL
-            if event.order_side != expected_entry:
-                return
+        if self._pending_brackets is None:
+            return
+        exit_side, sl_dec, tp_dec = self._pending_brackets
+        expected_entry = OrderSide.BUY if exit_side == OrderSide.SELL else OrderSide.SELL
+        if event.order_side != expected_entry:
+            return
+        # Keep brackets armed across partial entry fills until the parent order completes.
+        parent = self.cache.order(event.client_order_id)
+        leaves = parent.leaves_qty.as_decimal() if parent is not None else Decimal("0")
+        if leaves <= 0:
             self._pending_brackets = None
-            self.cancel_all_orders(self._instrument_id)
-            qty = event.last_qty
-            if sl_dec is not None:
-                self.submit_order(
-                    self.order_factory.stop_market(
-                        self._instrument_id,
-                        exit_side,
-                        qty,
-                        Price(sl_dec, self._price_prec),
-                        reduce_only=True,
-                    )
+        self.cancel_all_orders(self._instrument_id)
+        qty = Quantity(abs(signed_qty), self._size_prec)
+        fill_px = event.last_px.as_decimal()
+        is_long = expected_entry == OrderSide.BUY
+        valid_sl = sl_dec is not None and (sl_dec < fill_px if is_long else sl_dec > fill_px)
+        valid_tp = tp_dec is not None and (tp_dec > fill_px if is_long else tp_dec < fill_px)
+        if valid_sl and sl_dec is not None:
+            self.submit_order(
+                self.order_factory.stop_market(
+                    self._instrument_id,
+                    exit_side,
+                    qty,
+                    Price(sl_dec, self._price_prec),
+                    reduce_only=True,
                 )
-            if tp_dec is not None:
-                self.submit_order(
-                    self.order_factory.limit(
-                        self._instrument_id,
-                        exit_side,
-                        qty,
-                        Price(tp_dec, self._price_prec),
-                        post_only=False,
-                        reduce_only=True,
-                    )
+            )
+        if valid_tp and tp_dec is not None and self._signed_position_qty() != 0:
+            self.submit_order(
+                self.order_factory.limit(
+                    self._instrument_id,
+                    exit_side,
+                    qty,
+                    Price(tp_dec, self._price_prec),
+                    post_only=False,
+                    reduce_only=True,
                 )
+            )

@@ -150,12 +150,15 @@ def compute_slippage_sensitivity(
             qty = float(fill.get("qty", 0.0))
             fee = float(fill.get("fee", 0.0))
             realized = float(fill.get("realized_pnl", 0.0))
-            extra_cost = raw_price * qty * (delta_bps / 10_000.0)
-            if side == "BUY":
-                # Extra entry slippage lowers equity cleanly via cost impact
-                eq -= extra_cost
-            else:
-                eq += realized - fee - extra_cost
+            is_close = (
+                bool(fill["is_close"]) if "is_close" in fill else (side != "BUY" or realized != 0.0)
+            )
+            notional = float(fill.get("notional", 0.0))
+            base_notional = notional if notional > 0.0 else raw_price * qty
+            extra_cost = base_notional * (delta_bps / 10_000.0)
+            eq -= fee + extra_cost
+            if is_close:
+                eq += realized
             if eq > peak:
                 peak = eq
             if peak > 0:

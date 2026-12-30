@@ -59,6 +59,9 @@ class FuturesRollStrategy(Strategy):  # type: ignore[misc]
         self._quote_ccy = Currency.from_str(quote_currency.upper())
         self._chain = list(contract_chain)
         self._bar_type_to_idx = {bt: i for i, (_, _, bt) in enumerate(self._chain)}
+        self._multipliers = {
+            str(inst.id): inst.multiplier.as_decimal() for _, inst, _ in self._chain
+        }
         self._target_qty = target_qty
         self._active_idx = 0
         self._entered_initial = False
@@ -161,12 +164,16 @@ class FuturesRollStrategy(Strategy):  # type: ignore[misc]
                 self._pending_roll_qty = 0
 
             equity, cash = self._current_equity_and_cash()
-            self.recorded_points.append((bar_dt, equity, cash))
+            if self.recorded_points and self.recorded_points[-1][0] == bar_dt:
+                self.recorded_points[-1] = (bar_dt, equity, cash)
+            else:
+                self.recorded_points.append((bar_dt, equity, cash))
 
     def on_order_filled(self, event: OrderFilled) -> None:
         pos = self.cache.position(event.position_id) if event.position_id is not None else None
         equity, cash = self._current_equity_and_cash()
-        capture_fill_event(self._fill_state, event, position=pos, cash_after=cash)
+        mult = self._multipliers.get(str(event.instrument_id), Decimal("1"))
+        capture_fill_event(self._fill_state, event, position=pos, cash_after=cash, multiplier=mult)
         if (
             self._submitted_on_last_bar
             and getattr(event, "order_type", None) == OrderType.MARKET

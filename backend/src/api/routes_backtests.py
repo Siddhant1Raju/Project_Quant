@@ -14,7 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from api.routes_market import resolve_instrument
-from nt_engine.venues import SUPPORTED_BACKTEST_VENUES
+from nt_engine.venues import assert_phase1_venue_supported, assert_yahoo_equity_asset_class
 from quant_engine import ENGINE_VERSION
 from quant_engine.backtest import SDK_VERSION
 from quant_engine.data import (
@@ -111,9 +111,10 @@ def _missing_local_months(
     tf: str,
     months: list[str],
 ) -> list[str]:
-    """Mirror load_candles source selection: 1m partitions win, else direct tf partitions."""
+    """Mirror load_candles per-month coverage: 1m partitions or direct tf partitions."""
     one_min = _covered_months(manifest, venue, venue_symbol, "1m", months)
-    source = one_min if one_min else _covered_months(manifest, venue, venue_symbol, tf, months)
+    direct = _covered_months(manifest, venue, venue_symbol, tf, months)
+    source = one_min | direct
     return [m for m in months if m not in source]
 
 
@@ -167,13 +168,12 @@ def submit_backtest(body: CreateBacktestRequest, request: Request) -> dict[str, 
             venue_symbols.append(inst.venue_symbol)
             venue = inst.venue
             taker_fee_bps = str(inst.taker_fee_bps)
-            if body.engine == "nautilus" and (
-                venue not in SUPPORTED_BACKTEST_VENUES
-                or (venue == "yahoo" and inst.asset_class not in ("equities", "equity", "stock"))
-            ):
-                raise HTTPException(
-                    status_code=400, detail=f"engine=nautilus unsupported instrument '{inst.id}'"
-                )
+            if body.engine == "nautilus":
+                try:
+                    assert_phase1_venue_supported(venue)
+                    assert_yahoo_equity_asset_class(venue, inst.asset_class)
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         # Backtests run strictly on downloaded local data — fail fast when coverage is missing.
         end_month = end_ts.strftime("%Y-%m")

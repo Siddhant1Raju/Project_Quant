@@ -10,7 +10,7 @@ from pathlib import Path
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
-from nt_engine.strategies import sma_crossover
+from nt_engine.strategies import BUILTIN_STRATEGY_REGISTRY
 from quant_engine.data import VENUE_BINANCE_SPOT, load_data_manifest, load_universe_snapshots
 from quant_engine.db.models import (
     DataManifestRow,
@@ -109,35 +109,42 @@ def seed_default_instruments(session: Session) -> int:
 
 
 def seed_builtin_scripts(session: Session) -> int:
-    """Upsert built-in vetted Python strategy scripts."""
-    src_file = inspect.getsourcefile(sma_crossover)
-    if src_file is None:
-        return 0
-    source_code = Path(src_file).read_text(encoding="utf-8")
-    source_hash = hashlib.sha256(source_code.encode("utf-8")).hexdigest()
-    existing = session.get(PythonScriptRow, "sma_crossover")
-    builtin_desc = "Built-in NautilusTrader event-driven SMA crossover strategy."
-    if existing is None:
-        session.add(
-            PythonScriptRow(
-                id="sma_crossover",
-                name="SMA Crossover",
-                description=builtin_desc,
-                mode="on_bar",
-                source_code=source_code,
-                source_hash=source_hash,
-                is_builtin=True,
+    """Upsert all built-in vetted NautilusTrader strategy scripts from BUILTIN_STRATEGY_REGISTRY."""
+    changed = 0
+    for script_id, (strat_cls, _cfg_cls) in BUILTIN_STRATEGY_REGISTRY.items():
+        src_file = inspect.getsourcefile(strat_cls)
+        if src_file is None:
+            continue
+        source_code = Path(src_file).read_text(encoding="utf-8")
+        source_hash = hashlib.sha256(source_code.encode("utf-8")).hexdigest()
+        title = script_id.replace("_", " ").title()
+        if script_id == "sma_crossover":
+            title = "SMA Crossover"
+        elif script_id == "ema_cross_4":
+            title = "EMA Cross 4"
+        builtin_desc = f"Built-in NautilusTrader event-driven {title} strategy."
+        existing = session.get(PythonScriptRow, script_id)
+        if existing is None:
+            session.add(
+                PythonScriptRow(
+                    id=script_id,
+                    name=title,
+                    description=builtin_desc,
+                    mode="on_bar",
+                    source_code=source_code,
+                    source_hash=source_hash,
+                    is_builtin=True,
+                )
             )
-        )
+            changed += 1
+        elif existing.source_hash != source_hash or existing.description != builtin_desc:
+            existing.source_code = source_code
+            existing.source_hash = source_hash
+            existing.description = builtin_desc
+            changed += 1
+    if changed:
         session.flush()
-        return 1
-    if existing.source_hash != source_hash or existing.description != builtin_desc:
-        existing.source_code = source_code
-        existing.source_hash = source_hash
-        existing.description = builtin_desc
-        session.flush()
-        return 1
-    return 0
+    return changed
 
 
 def import_manifests_to_db(session: Session, data_dir: Path) -> tuple[int, int]:

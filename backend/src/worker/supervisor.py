@@ -125,8 +125,6 @@ def _build_job_payload(session: Session, job: ClaimedJob, data_dir: Path) -> dic
     ):
         if key in extra:
             payload[key] = extra[key]
-        elif key in job.params_json:
-            payload[key] = job.params_json[key]
     return payload
 
 

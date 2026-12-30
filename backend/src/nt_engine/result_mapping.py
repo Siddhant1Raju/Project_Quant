@@ -75,13 +75,15 @@ def capture_fill_event(
     *,
     position: Any | None,
     cash_after: Decimal,
+    multiplier: Decimal = Decimal("1"),
     source_override: ExecutionSource | None = None,
 ) -> FillRecord:
     """Convert one Nautilus OrderFilled event + post-fill Position snapshot into FillRecord.
 
     Normalizes ``realized_pnl`` to legacy FillCore semantics: ``0`` on entries and **gross**
     realized PnL (before exit fee) on closing fills, with explicit ``is_close`` set for both
-    long closes (SELL) and short closes (BUY).
+    long closes (SELL) and short closes (BUY). Multiplies ``notional`` and NETTING reversal
+    PnL by contract ``multiplier``.
     """
     inst_key = str(event.instrument_id)
     sym = strip_perp_suffix(str(event.instrument_id.symbol.value))
@@ -96,7 +98,7 @@ def capture_fill_event(
 
     fill_price = _to_decimal(event.last_px)
     qty = _to_decimal(event.last_qty)
-    notional = fill_price * qty
+    notional = fill_price * qty * multiplier
     fee = _to_decimal(event.commission)
 
     pos_id_key = str(getattr(event, "position_id", None) or inst_key)
@@ -135,11 +137,10 @@ def capture_fill_event(
     # Compute the closed leg directly on reversals; otherwise restore legacy gross PnL semantics.
     if is_reversal and prev_avg_entry is not None:
         closed_qty = abs(prev_signed)
-        realized_pnl = (
-            (fill_price - prev_avg_entry) * closed_qty
-            if prev_signed > 0
-            else (prev_avg_entry - fill_price) * closed_qty
+        price_diff = (
+            (fill_price - prev_avg_entry) if prev_signed > 0 else (prev_avg_entry - fill_price)
         )
+        realized_pnl = price_diff * closed_qty * multiplier
     elif is_close:
         realized_pnl = delta_rpnl + fee
     else:

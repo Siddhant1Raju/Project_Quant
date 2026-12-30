@@ -109,6 +109,12 @@ def _build_strategy(
     if ordered_df.height >= 25:
         verify_vectorized_prefix_canary(ordered_df, gen_fn, params=params)
     sig_df = gen_fn(ordered_df, params)
+    if not sig_df.is_empty():
+        ts_dtype = sig_df.schema.get("ts")
+        if not isinstance(ts_dtype, pl.Datetime) or ts_dtype.time_zone is None:
+            raise ValueError(f"Script '{script_id}' must return timezone-aware 'ts' Datetime")
+        if sig_df.get_column("ts").n_unique() != sig_df.height:
+            raise ValueError(f"Script '{script_id}' returned duplicate 'ts' rows")
     ts_ns = sig_df.get_column("ts").dt.epoch("ns").to_list() if not sig_df.is_empty() else []
     sig_map = {int(ts_ns[i]): dict(row) for i, row in enumerate(sig_df.iter_rows(named=True))}
     return SignalReplayStrategy(
