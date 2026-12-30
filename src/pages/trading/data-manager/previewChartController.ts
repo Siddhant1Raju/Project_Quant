@@ -52,6 +52,8 @@ export interface MountPreviewChartArgs {
   item: PreviewItemIdentity;
   interval: string;
   pendingAnchor: PreviewViewportAnchor | null;
+  initialBeforeTs?: number;
+  onCandlesChanged?: (bars: PreviewCandleDto[]) => void;
   saveAnchor: (anchor: PreviewViewportAnchor | null) => void;
   refs: {
     chartRef: { current: IChartApi | null };
@@ -71,7 +73,7 @@ export function mountPreviewChart(args: MountPreviewChartArgs): {
   retryPage: () => void;
   destroy: () => void;
 } {
-  const { el, item, interval, pendingAnchor, saveAnchor, refs, cb } = args;
+  const { el, item, interval, pendingAnchor, initialBeforeTs: explicitBeforeTs, onCandlesChanged, saveAnchor, refs, cb } = args;
   const ac = new AbortController();
   let disposed = false, initialFramed = false, isApplyingHistory = false;
   let hasMore = false, isLoadingMore = false, isLoadingNewer = false;
@@ -101,6 +103,7 @@ export function mountPreviewChart(args: MountPreviewChartArgs): {
     candleSeries.setData(toCandlePoints(bars));
     volSeries.setData(toVolumePoints(bars, refs.colorsRef.current));
     cb.setLoadedCount(bars.length);
+    onCandlesChanged?.(bars);
   };
 
   const syncEdges = (older: boolean, newer: boolean) => {
@@ -147,6 +150,7 @@ export function mountPreviewChart(args: MountPreviewChartArgs): {
       cb.setTotalBars(res.total_bars);
       const shift = isOlder ? prependedCount : 0;
       const delta = isOlder ? prependedCount : addedCount;
+      const prevHasNewer = refs.hasNewerRef.current;
       if (isOlder) syncEdges(Boolean(res.has_more) && delta > 0, refs.hasNewerRef.current);
       else syncEdges(hasMore, Boolean(res.has_newer) && delta > 0);
 
@@ -163,6 +167,8 @@ export function mountPreviewChart(args: MountPreviewChartArgs): {
         } finally {
           isApplyingHistory = false;
         }
+      } else if (!isOlder && prevHasNewer && !refs.hasNewerRef.current) {
+        onCandlesChanged?.(refs.candlesRef.current);
       }
       if (!isOlder) syncPriceLine(merged);
     } catch (err) {
@@ -212,7 +218,9 @@ export function mountPreviewChart(args: MountPreviewChartArgs): {
       const anchorTs = pendingAnchor?.isHistorical
         ? (pendingAnchor.timeScaleState?.lastVisibleEndTime ?? pendingAnchor.timeScaleState?.lastVisibleTime)
         : undefined;
-      const initialBeforeTs = typeof anchorTs === "number" ? Math.floor(anchorTs) : undefined;
+      const initialBeforeTs = explicitBeforeTs !== undefined && Number.isFinite(explicitBeforeTs)
+        ? Math.floor(explicitBeforeTs)
+        : (typeof anchorTs === "number" ? Math.floor(anchorTs) : undefined);
       let res = await dataApi.previewDataset({
         venue: item.venue, venueSymbol: item.venue_symbol, interval, limit: PREVIEW_PAGE_LIMIT,
         beforeTs: initialBeforeTs, signal: ac.signal,
@@ -233,10 +241,10 @@ export function mountPreviewChart(args: MountPreviewChartArgs): {
       cb.setPrecision(pf.precision);
       candleSeries.applyOptions({ priceFormat: { type: "price", ...pf } });
 
+      syncEdges(Boolean(res.has_more), Boolean(res.has_newer));
       applySeriesData(merged);
       cb.setTotalBars(res.total_bars);
       cb.setSkippedInvalid(res.skipped_invalid ?? 0);
-      syncEdges(Boolean(res.has_more), Boolean(res.has_newer));
       cb.setHovered(merged[merged.length - 1] ?? null);
       syncPriceLine(merged);
 
@@ -271,7 +279,7 @@ export function mountPreviewChart(args: MountPreviewChartArgs): {
       disposed = true;
       ac.abort();
       if (rafId !== null) cancelAnimationFrame(rafId);
-      if (initialFramed && refs.candlesRef.current.length > 0) {
+      if (initialFramed && refs.candlesRef.current.length > 0 && el.clientWidth > 0 && el.clientHeight > 0) {
         saveAnchor(capturePreviewAnchor(chart, candleSeries, refs.candlesRef.current, interval, refs.hasNewerRef.current));
       } else if (pendingAnchor) {
         saveAnchor(pendingAnchor);

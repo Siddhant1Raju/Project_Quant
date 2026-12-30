@@ -18,7 +18,7 @@ import { usePreviewChart } from "./usePreviewChart.ts";
 
 const STANDARD_INTERVALS = ["1m", "5m", "15m", "30m", "1h", "4h", "1d", "1w"] as const;
 
-function useIsDarkTheme(): boolean {
+export function useIsDarkTheme(): boolean {
   const [isDark, setIsDark] = useState(
     () => !document.documentElement.classList.contains("light"),
   );

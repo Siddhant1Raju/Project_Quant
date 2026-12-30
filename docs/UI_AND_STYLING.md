@@ -87,16 +87,18 @@ src/
 │           ├── previewChartController.ts # Imperative preview lifecycle: bidirectional scroll loading, wheel price-zoom/clamp & TF anchor framing
 │           ├── previewChartSetup.ts  # Chart/series factory, non-timeScale option sync, viewport anchor capture/frame & edge-only last-price line
 │           └── previewFormatters.ts  # Candle merge (prependedCount), FX/crypto price precision, volume & UTC formatters (YYYY Mon D, DD-MM-YYYY)
-│       └── backtester/               # Strategy Backtester, Monte Carlo, Frontier, Risk & Multi-Asset UI (<300 lines each)
-│           ├── BacktesterView.tsx    # Full-screen backtest workspace header (with Python Scripts button) & panel host
-│           ├── BacktesterPanel.tsx   # Two-column layout: left vertical section sidebar + right content pane (local-data instrument picker in Strategy & Monte Carlo)
-│           ├── CoverageBar.tsx       # Local-data coverage banner (ready vs missing months for the selected window)
+│       └── backtester/               # Strategy Backtester, Trading Strategies, Monte Carlo, Frontier, Risk & Multi-Asset UI (<300 lines each)
+│           ├── BacktesterView.tsx    # Full-screen backtest workspace header & panel host
+│           ├── BacktesterPanel.tsx   # Two-column coordinator: keeps TradingStrategiesTab mounted via hidden
+│           ├── BacktesterSidebar.tsx # Internal left vertical section sidebar (Trading Strategies, Monte Carlo Simulation, Frontier, Risk Guard, Multi-Asset)
+│           ├── useBacktestPoll.ts    # Shared run-polling hook with elapsed seconds
+│           ├── CoverageBar.tsx       # Venue-aware local-data coverage banner (ready vs missing months for the selected window)
 │           ├── DownloadProgress.tsx  # Per-month download status chips for an active job (shared with data-manager)
 │           ├── StrategyRunForm.tsx   # Compact backtest launch controls card
 │           ├── BacktestResultsView.tsx # Equity/drawdown SVGs, fills table & Monte Carlo section
 │           ├── MonteCarloView.tsx    # Trade reshuffle, block bootstrap & slippage fan/table UI
 │           ├── PortfolioFrontierPanel.tsx # Mixed-calendar Efficient Frontier curve & weights
-│           ├── PythonScriptModal.tsx # AST-validated Python strategy editor modal
+│           ├── trading-strategies/   # Split Python code editor & test pane + resizable local-data chart preview
 │           ├── LiveRiskOpsTab.tsx    # USDⓈ-M Futures prerequisites, credentials, Risk Guard & Kill-All UI
 │           ├── MultiAssetBridgeTab.tsx # NY/FX session clock, Alpaca IEX/SIP & Windows MT5 controls
 │           └── types.ts              # Overlay & callback types

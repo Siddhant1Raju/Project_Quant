@@ -38,7 +38,9 @@ export interface BacktestRunDto {
   params: Record<string, unknown>;
   metrics: Record<string, unknown> | BacktestMetricsDto | null;
   error: string | null;
+  venue?: string | null;
   created_at: string;
+  started_at?: string | null;
   finished_at: string | null;
 }
 
@@ -147,6 +149,7 @@ export const backtestApi = {
     end: string;
     script_id: string;
     params: Record<string, unknown>;
+    venue?: string;
   }) =>
     request<{ run_id: string; status: string }>("/backtests", {
       method: "POST",

@@ -68,13 +68,14 @@ test("full-stack Spot market order, partial close, reload persistence & Backtest
   await expect(page.getByText("Median (P50)")).toBeVisible({ timeout: 25_000 });
   await expect(page.getByText("95% Max DD")).toBeVisible();
 
-  await page.getByRole("button", { name: "Python Scripts" }).click();
-  await expect(page.getByTestId("python-script-modal")).toBeVisible();
+  await page.getByRole("tab", { name: "Trading Strategies" }).click();
+  await expect(page.getByTestId("trading-strategies-tab")).toBeVisible();
+  await page.getByRole("button", { name: "New Template" }).click();
+  await expect(page.getByTestId("strategy-code-editor")).toBeVisible();
   await page.getByRole("button", { name: "Validate AST" }).click();
   await expect(page.getByText(/AST allowlist & generate_signals check passed/)).toBeVisible();
-  await page.getByRole("button", { name: "Close Python Editor" }).click();
 
-  await page.getByRole("button", { name: "Efficient Frontier" }).click();
+  await page.getByRole("tab", { name: "Efficient Frontier" }).click();
   await expect(page.getByTestId("frontier-panel")).toBeVisible();
 
   expect(pageErrors).toEqual([]);

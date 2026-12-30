@@ -171,13 +171,19 @@ def resolve_instrument(
     if exact is not None:
         return exact
     pref_venue = venue or ("binance_futures" if upper.endswith("USDT") else None)
-    for col in (Instrument.display_symbol, Instrument.venue_symbol):
-        stmt = select(Instrument).where(col == upper)
-        if pref_venue is not None:
-            hit = session.execute(stmt.where(Instrument.venue == pref_venue)).scalars().first()
+    if pref_venue is not None:
+        for col in (Instrument.display_symbol, Instrument.venue_symbol):
+            hit = (
+                session.execute(
+                    select(Instrument).where(col == upper, Instrument.venue == pref_venue)
+                )
+                .scalars()
+                .first()
+            )
             if hit is not None:
                 return hit
-        found = session.execute(stmt).scalars().first()
+    for col in (Instrument.display_symbol, Instrument.venue_symbol):
+        found = session.execute(select(Instrument).where(col == upper)).scalars().first()
         if found is not None:
             return found
     return None

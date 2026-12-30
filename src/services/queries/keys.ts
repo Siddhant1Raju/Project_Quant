@@ -21,7 +21,8 @@ export const queryKeys = {
     economicCalendar: (currencies: string[]) => ["economicCalendar", ...currencies] as const,
   },
   data: {
-    coverage: (symbol: string) => ["data", "coverage", symbol] as const,
+    coverage: (symbol: string, venue?: string) =>
+      ["data", "coverage", venue ?? "", symbol] as const,
     inventory: (search = "", assetClass = "all") =>
       ["data", "inventory", search, assetClass] as const,
     preview: (venue: string, venueSymbol: string, interval: string, limit = 500) =>

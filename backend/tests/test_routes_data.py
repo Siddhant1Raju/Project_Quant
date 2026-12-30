@@ -322,3 +322,51 @@ def test_worker_job_runner_never_falls_back_to_live_rest(
     }
     with pytest.raises(ValueError, match="No local candles"):
         _run_payload(payload)
+
+
+def test_resolve_instrument_prefers_venue_across_both_symbol_columns(
+    pg_env: tuple[sessionmaker[Session], Path],
+) -> None:
+    from decimal import Decimal
+
+    from api.market_cache import resolve_instrument
+    from quant_engine.db.models import Instrument
+
+    factory, data_dir = pg_env
+    with factory() as session:
+        if session.get(Instrument, "binance_futures:BTCUSDT") is None:
+            session.add(
+                Instrument(
+                    id="binance_futures:BTCUSDT",
+                    display_symbol="BTCUSDT",
+                    venue="binance_futures",
+                    venue_symbol="BTCUSDT",
+                    asset_class="crypto",
+                    base_asset="BTC",
+                    quote_asset="USDT",
+                    tick_size=Decimal("0.10"),
+                    step_size=Decimal("0.001"),
+                    min_notional=Decimal("5"),
+                    taker_fee_bps=Decimal("5"),
+                    timezone="UTC",
+                    is_active=True,
+                )
+            )
+            session.commit()
+        spot = resolve_instrument(session, "BTCUSDT", venue="binance_spot")
+        assert spot is not None
+        assert spot.venue == "binance_spot"
+        assert spot.venue_symbol == "BTCUSDT"
+        fut = resolve_instrument(session, "BTCUSDT")
+        assert fut is not None
+        assert fut.venue == "binance_futures"
+
+    with _client(data_dir) as client:
+        resp = client.get(
+            "/api/data/coverage", params={"symbol": "BTCUSDT", "venue": "binance_spot"}
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["venue"] == "binance_spot"
+        assert body["venue_symbol"] == "BTCUSDT"
+        assert any("2024-01" in d["months"] for d in body["downloads"])

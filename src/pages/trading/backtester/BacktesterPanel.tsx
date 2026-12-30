@@ -1,9 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
-import { Globe, PieChart, ShieldAlert, TrendingUp } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   backtestApi,
   type BacktestArtifactsDto,
@@ -13,34 +11,29 @@ import {
 import { dataApi } from "../../../services/api/dataClient.ts";
 import { queryKeys } from "../../../services/queries/keys.ts";
 import { toast } from "../../../services/toast.ts";
+import { BacktesterSidebar, type BacktesterSubTab } from "./BacktesterSidebar.tsx";
 import { BacktestResultsView } from "./BacktestResultsView.tsx";
+import { CoverageBar } from "./CoverageBar.tsx";
 import { LiveRiskOpsTab } from "./LiveRiskOpsTab.tsx";
 import { MultiAssetBridgeTab } from "./MultiAssetBridgeTab.tsx";
 import { PortfolioFrontierPanel } from "./PortfolioFrontierPanel.tsx";
-import { PythonScriptModal } from "./PythonScriptModal.tsx";
-import { CoverageBar } from "./CoverageBar.tsx";
 import { StrategyRunForm } from "./StrategyRunForm.tsx";
+import { TradingStrategiesTab } from "./trading-strategies/TradingStrategiesTab.tsx";
 import type { ChartBacktestOverlay } from "./types.ts";
+import { makeQueuedRunStub, useBacktestPoll } from "./useBacktestPoll.ts";
 
 interface BacktesterPanelProps {
   selectedSymbol: string;
   onSelectSymbol?: (symbol: string) => void;
   timeframe: string;
   onOverlayChange?: (overlay: ChartBacktestOverlay | null) => void;
-  editorOpen?: boolean;
-  onCloseEditor?: () => void;
 }
-
-const SIDEBAR_TAB_CLASS =
-  "h-8 w-full justify-start gap-2 rounded-sm px-2.5 text-left text-xs shrink-0 data-[state=active]:bg-secondary data-[state=active]:text-secondary-foreground data-[state=active]:shadow-none text-muted-foreground hover:bg-accent-soft hover:text-foreground";
 
 export function BacktesterPanel({
   selectedSymbol,
   onSelectSymbol,
   timeframe,
   onOverlayChange,
-  editorOpen = false,
-  onCloseEditor,
 }: BacktesterPanelProps) {
   const [scripts, setScripts] = useState<VettedScript[]>([]);
   const [scriptId, setScriptId] = useState("sma_crossover");
@@ -53,7 +46,16 @@ export function BacktesterPanel({
   const [artifacts, setArtifacts] = useState<BacktestArtifactsDto | null>(null);
   const [showOnChart, setShowOnChart] = useState(true);
   const [submitting, setSubmitting] = useState(false);
-  const [subTab, setSubTab] = useState<"strategy" | "frontier" | "live" | "multi_asset">("strategy");
+  const [subTab, setSubTab] = useState<BacktesterSubTab>("strategy");
+  const [hasVisitedStrategies, setHasVisitedStrategies] = useState(false);
+  const [selectedItemKey, setSelectedItemKey] = useState("");
+  const latestRunIdRef = useRef<string | null>(null);
+  const submittedSymbolRef = useRef(selectedSymbol);
+
+  const handleTabChange = (next: BacktesterSubTab) => {
+    if (next === "strategies") setHasVisitedStrategies(true);
+    setSubTab(next);
+  };
 
   const { data: inventory, isLoading: inventoryLoading, isError: inventoryError } = useQuery({
     queryKey: queryKeys.data.inventory(),
@@ -61,75 +63,93 @@ export function BacktesterPanel({
     staleTime: 15_000,
   });
 
-  const downloadedSymbols = useMemo(() => {
-    const seen = new Set<string>();
-    const list: string[] = [];
-    for (const item of inventory?.items ?? []) {
-      if (item.total_bars <= 0 || seen.has(item.display_symbol)) continue;
-      seen.add(item.display_symbol);
-      list.push(item.display_symbol);
-    }
-    return list;
-  }, [inventory]);
+  const inventoryItems = useMemo(
+    () => (inventory?.items ?? []).filter((item) => item.total_bars > 0),
+    [inventory],
+  );
+  const duplicateSymbols = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const it of inventoryItems) counts.set(it.display_symbol, (counts.get(it.display_symbol) ?? 0) + 1);
+    return new Set([...counts.entries()].filter(([, n]) => n > 1).map(([sym]) => sym));
+  }, [inventoryItems]);
 
-  const pickerValue = downloadedSymbols.includes(selectedSymbol) ? selectedSymbol : "";
+  const selectedVenueItem = useMemo(
+    () =>
+      inventoryItems.find((i) => i.key === selectedItemKey && i.display_symbol === selectedSymbol) ??
+      inventoryItems.find((i) => i.display_symbol === selectedSymbol) ??
+      null,
+    [inventoryItems, selectedItemKey, selectedSymbol],
+  );
+
   const pickerPlaceholder = inventoryLoading
     ? "Loading…"
     : inventoryError
       ? "Failed to load"
-      : downloadedSymbols.length === 0
+      : inventoryItems.length === 0
         ? "No local data"
         : "Select instrument";
 
   useEffect(() => {
+    let active = true;
     void backtestApi
       .listScripts()
       .then((list) => {
-        setScripts(list);
-        if (list.length > 0) {
-          setScriptId((prev) => (list.some((s) => s.id === prev) ? prev : list[0]!.id));
-        }
+        if (!active) return;
+        setScripts((prev) => (prev.length > 0 ? prev : list));
+        if (list.length > 0) setScriptId((prev) => (list.some((s) => s.id === prev) ? prev : list[0]!.id));
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (active) toast.error("Failed to Load Scripts", err instanceof Error ? err.message : "Error");
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
-  useEffect(() => {
-    if (!activeRun || (activeRun.status !== "queued" && activeRun.status !== "running")) return;
-    const timer = setInterval(() => {
+  const { isActive: isRunning } = useBacktestPoll(activeRun, {
+    onUpdate: (next) => {
+      if (latestRunIdRef.current === next.run_id) setActiveRun(next);
+    },
+    onSucceeded: (next) => {
+      const runSym = submittedSymbolRef.current;
       void backtestApi
-        .getRun(activeRun.run_id)
-        .then((next) => {
-          setActiveRun(next);
-          if (next.status === "succeeded") {
-            void backtestApi.getArtifacts(next.run_id).then((art) => {
-              setArtifacts(art);
-              if (showOnChart) {
-                onOverlayChange?.({ symbol: selectedSymbol, trades: art.trades });
-              }
-            });
-          } else if (next.status === "failed") {
-            toast.error("Backtest Failed", next.error ?? "Execution error");
-          }
+        .getArtifacts(next.run_id)
+        .then((art) => {
+          if (latestRunIdRef.current !== next.run_id) return;
+          setArtifacts(art);
+          if (showOnChart) onOverlayChange?.({ symbol: runSym, trades: art.trades });
         })
-        .catch(() => {});
-    }, 750);
-    return () => clearInterval(timer);
-  }, [activeRun, onOverlayChange, selectedSymbol, showOnChart]);
+        .catch((err) => {
+          if (latestRunIdRef.current === next.run_id) {
+            toast.error("Failed to Load Artifacts", err instanceof Error ? err.message : "Error");
+          }
+        });
+    },
+    onFailed: (next) => {
+      if (latestRunIdRef.current === next.run_id) toast.error("Backtest Failed", next.error ?? "Execution error");
+    },
+  });
 
   const handleRun = async () => {
+    if (submitting || isRunning) return;
     setSubmitting(true);
     try {
       const { run_id } = await backtestApi.submit({
         symbols: [selectedSymbol],
+        venue: selectedVenueItem?.venue,
         interval,
         start: `${startDate}T00:00:00Z`,
-        end: `${endDate}T23:59:00Z`,
+        end: `${endDate}T23:59:59Z`,
         script_id: scriptId,
         params: { fast: Number(fast) || 10, slow: Number(slow) || 20 },
       });
-      const initial = await backtestApi.getRun(run_id);
-      setActiveRun(initial);
+      latestRunIdRef.current = run_id;
+      submittedSymbolRef.current = selectedSymbol;
       setArtifacts(null);
+      setActiveRun(makeQueuedRunStub({ run_id, script_id: scriptId, instrument_ids: [selectedSymbol], interval }));
+      void backtestApi.getRun(run_id).then((r) => {
+        if (latestRunIdRef.current === run_id) setActiveRun(r);
+      }).catch(() => {});
     } catch (err) {
       toast.error("Backtest Submit Failed", err instanceof Error ? err.message : "Error");
     } finally {
@@ -139,10 +159,11 @@ export function BacktesterPanel({
 
   const handleCancel = async () => {
     if (!activeRun) return;
+    const cancelId = activeRun.run_id;
     try {
-      await backtestApi.cancelRun(activeRun.run_id);
-      const updated = await backtestApi.getRun(activeRun.run_id);
-      setActiveRun(updated);
+      await backtestApi.cancelRun(cancelId);
+      const updated = await backtestApi.getRun(cancelId);
+      if (latestRunIdRef.current === cancelId) setActiveRun(updated);
     } catch (err) {
       toast.error("Cancel Failed", err instanceof Error ? err.message : "Error");
     }
@@ -151,144 +172,125 @@ export function BacktesterPanel({
   const toggleMarkers = () => {
     const next = !showOnChart;
     setShowOnChart(next);
-    if (next && artifacts) {
-      onOverlayChange?.({ symbol: selectedSymbol, trades: artifacts.trades });
-    } else {
-      onOverlayChange?.(null);
-    }
+    onOverlayChange?.(next && artifacts ? { symbol: submittedSymbolRef.current, trades: artifacts.trades } : null);
   };
-
-  const isRunning = activeRun?.status === "queued" || activeRun?.status === "running";
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden text-xs md:flex-row" data-testid="backtester-panel">
-      <aside className="w-full shrink-0 border-b border-border p-2 overflow-y-auto md:w-52 md:border-b-0 md:border-r">
-        <Tabs
-          orientation="vertical"
-          value={subTab}
-          onValueChange={(v) =>
-            setSubTab(v as "strategy" | "frontier" | "live" | "multi_asset")
-          }
-        >
-          <TabsList className="flex h-auto w-full flex-col items-stretch gap-0.5 bg-transparent p-0">
-            <TabsTrigger value="strategy" className={SIDEBAR_TAB_CLASS}>
-              <TrendingUp className="h-3.5 w-3.5 shrink-0" />
-              Strategy & Monte Carlo
-            </TabsTrigger>
-            <TabsTrigger value="frontier" className={SIDEBAR_TAB_CLASS}>
-              <PieChart className="h-3.5 w-3.5 shrink-0" />
-              Efficient Frontier
-            </TabsTrigger>
-            <TabsTrigger value="live" className={SIDEBAR_TAB_CLASS}>
-              <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
-              Futures & Risk Guard
-            </TabsTrigger>
-            <TabsTrigger value="multi_asset" className={SIDEBAR_TAB_CLASS}>
-              <Globe className="h-3.5 w-3.5 shrink-0" />
-              Multi-Asset & MT5
-            </TabsTrigger>
-          </TabsList>
-        </Tabs>
-      </aside>
+      <BacktesterSidebar value={subTab} onChange={handleTabChange} />
 
-      <div className="min-h-0 min-w-0 flex-1 overflow-auto p-4 space-y-3">
-        {subTab === "frontier" ? (
-          <PortfolioFrontierPanel />
-        ) : subTab === "live" ? (
-          <LiveRiskOpsTab selectedSymbol={selectedSymbol} />
-        ) : subTab === "multi_asset" ? (
-          <MultiAssetBridgeTab selectedSymbol={selectedSymbol} />
-        ) : (
-          <>
-            <div className="space-y-2">
-              <h2 className="text-sm font-semibold text-foreground">Strategy & Monte Carlo</h2>
-              <div className="flex items-center gap-2">
-                <Label htmlFor="backtest-instrument-select" className="text-xs font-normal normal-case">
-                  Select instrument:
-                </Label>
-                <Select
-                  value={pickerValue}
-                  onValueChange={(sym) => onSelectSymbol?.(sym)}
-                  disabled={downloadedSymbols.length === 0}
-                >
-                  <SelectTrigger
-                    id="backtest-instrument-select"
-                    aria-label="Backtest instrument"
-                    data-testid="backtest-instrument-select"
-                    className="w-40 bg-secondary font-mono"
-                  >
-                    <SelectValue placeholder={pickerPlaceholder} />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {downloadedSymbols.map((sym) => (
-                      <SelectItem key={sym} value={sym} className="font-mono">
-                        {sym}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
-
-            <CoverageBar
-              symbol={selectedSymbol}
-              interval={interval}
-              startDate={startDate}
-              endDate={endDate}
-            />
-            <StrategyRunForm
-              selectedSymbol={selectedSymbol}
+      <div className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
+        {hasVisitedStrategies && (
+          <div className={subTab === "strategies" ? "flex h-full flex-col p-3" : "hidden"}>
+            <TradingStrategiesTab
+              initialSymbol={selectedSymbol}
+              timeframe={timeframe}
               scripts={scripts}
-              scriptId={scriptId}
-              setScriptId={setScriptId}
-              interval={interval}
-              setIntervalVal={setIntervalVal}
-              startDate={startDate}
-              setStartDate={setStartDate}
-              endDate={endDate}
-              setEndDate={setEndDate}
-              fast={fast}
-              setFast={setFast}
-              slow={slow}
-              setSlow={setSlow}
-              isRunning={isRunning}
-              submitting={submitting}
-              artifacts={artifacts}
-              showOnChart={showOnChart}
-              onRun={handleRun}
-              onCancel={handleCancel}
-              onToggleMarkers={toggleMarkers}
+              inventoryItems={inventoryItems}
+              inventoryLoading={inventoryLoading}
+              inventoryError={inventoryError}
+              onScriptSaved={(saved) =>
+                setScripts((prev) =>
+                  [...prev.filter((s) => s.id !== saved.id), saved].sort((a, b) => a.name.localeCompare(b.name)),
+                )
+              }
+              onScriptDeleted={(deletedId) => {
+                setScripts((prev) => prev.filter((s) => s.id !== deletedId));
+                setScriptId((prev) => (prev === deletedId ? "sma_crossover" : prev));
+              }}
             />
-
-            {activeRun && (
-              <div className="text-xs text-muted-foreground font-mono">
-                Run {activeRun.run_id.slice(0, 8)} — status:{" "}
-                <span className="text-foreground font-semibold">{activeRun.status}</span>
-                {activeRun.error ? ` (${activeRun.error})` : ""}
-              </div>
-            )}
-
-            {artifacts && <BacktestResultsView artifacts={artifacts} />}
-          </>
+          </div>
         )}
-      </div>
 
-      {editorOpen && (
-        <PythonScriptModal
-          isOpen={editorOpen}
-          scripts={scripts}
-          selectedScriptId={scriptId}
-          onClose={() => onCloseEditor?.()}
-          onSaved={(saved) => {
-            setScripts((prev) => [...prev.filter((s) => s.id !== saved.id), saved]);
-            setScriptId(saved.id);
-          }}
-          onDeleted={(deletedId) => {
-            setScripts((prev) => prev.filter((s) => s.id !== deletedId));
-            setScriptId("sma_crossover");
-          }}
-        />
-      )}
+        <div className={subTab === "strategies" ? "hidden" : "h-full overflow-auto p-4 space-y-3"}>
+          {subTab === "frontier" ? (
+            <PortfolioFrontierPanel />
+          ) : subTab === "live" ? (
+            <LiveRiskOpsTab selectedSymbol={selectedSymbol} />
+          ) : subTab === "multi_asset" ? (
+            <MultiAssetBridgeTab selectedSymbol={selectedSymbol} />
+          ) : (
+            <>
+              <div className="space-y-2">
+                <h2 className="text-sm font-semibold text-foreground">Monte Carlo Simulation</h2>
+                <div className="flex items-center gap-2">
+                  <Label htmlFor="backtest-instrument-select" className="text-xs font-normal normal-case">
+                    Select instrument:
+                  </Label>
+                  <Select
+                    value={selectedVenueItem?.key ?? ""}
+                    onValueChange={(key) => {
+                      setSelectedItemKey(key);
+                      const it = inventoryItems.find((x) => x.key === key);
+                      if (it) onSelectSymbol?.(it.display_symbol);
+                    }}
+                    disabled={inventoryItems.length === 0}
+                  >
+                    <SelectTrigger
+                      id="backtest-instrument-select"
+                      aria-label="Backtest instrument"
+                      data-testid="backtest-instrument-select"
+                      className="w-48 bg-secondary font-mono"
+                    >
+                      <SelectValue placeholder={pickerPlaceholder} />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {inventoryItems.map((it) => (
+                        <SelectItem key={it.key} value={it.key} className="font-mono">
+                          {duplicateSymbols.has(it.display_symbol)
+                            ? `${it.display_symbol} · ${it.source_label}`
+                            : it.display_symbol}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+
+              <CoverageBar
+                symbol={selectedVenueItem?.venue_symbol ?? selectedSymbol}
+                venue={selectedVenueItem?.venue}
+                interval={interval}
+                startDate={startDate}
+                endDate={endDate}
+              />
+              <StrategyRunForm
+                selectedSymbol={selectedSymbol}
+                scripts={scripts}
+                scriptId={scriptId}
+                setScriptId={setScriptId}
+                interval={interval}
+                setIntervalVal={setIntervalVal}
+                startDate={startDate}
+                setStartDate={setStartDate}
+                endDate={endDate}
+                setEndDate={setEndDate}
+                fast={fast}
+                setFast={setFast}
+                slow={slow}
+                setSlow={setSlow}
+                isRunning={isRunning}
+                submitting={submitting}
+                artifacts={artifacts}
+                showOnChart={showOnChart}
+                onRun={handleRun}
+                onCancel={handleCancel}
+                onToggleMarkers={toggleMarkers}
+              />
+
+              {activeRun && (
+                <div className="text-xs text-muted-foreground font-mono">
+                  Run {activeRun.run_id.slice(0, 8)} — status:{" "}
+                  <span className="text-foreground font-semibold">{activeRun.status}</span>
+                  {activeRun.error ? ` (${activeRun.error})` : ""}
+                </div>
+              )}
+
+              {artifacts && <BacktestResultsView artifacts={artifacts} />}
+            </>
+          )}
+        </div>
+      </div>
     </div>
   );
 }
