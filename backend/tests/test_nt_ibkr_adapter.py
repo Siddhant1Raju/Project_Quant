@@ -38,16 +38,26 @@ def test_resolve_ibkr_connection_defaults_paper_and_guards_ports() -> None:
     assert cfg.account_code == "DU123456"
     assert cfg.mode == "paper"
 
-    # Paper mode refuses live ports.
-    with pytest.raises(ValueError, match="Refusing live IBKR port"):
+    # Omitted mode MUST stay paper even when IBKR_MODE=live is set.
+    still_paper = resolve_ibkr_connection({"account_code": "DU123456"}, env_mode="live")
+    assert still_paper.mode == "paper" and still_paper.port == IBKR_PAPER_GATEWAY_PORT
+
+    # Paper mode refuses live and non-standard ports unless explicitly overridden.
+    with pytest.raises(ValueError, match="Refusing IBKR port"):
         resolve_ibkr_connection(
             {"account_code": "DU123456", "port": IBKR_LIVE_GATEWAY_PORT}, env_mode="paper"
         )
-    # Live mode requires explicit IBKR_MODE=live opt-in.
+    with pytest.raises(ValueError, match="Refusing IBKR port"):
+        resolve_ibkr_connection({"account_code": "DU123456", "port": 4003}, env_mode="paper")
+    custom = resolve_ibkr_connection(
+        {"account_code": "DU123456", "port": 4003}, env_mode="paper", allow_custom_port=True
+    )
+    assert custom.port == 4003
+
+    # Live mode requires explicit IBKR_MODE=live opt-in and refuses paper ports.
     with pytest.raises(ValueError, match="IBKR_MODE=live"):
         resolve_ibkr_connection({"account_code": "U999999", "mode": "live"}, env_mode="paper")
-    # Live mode refuses paper ports.
-    with pytest.raises(ValueError, match="Refusing paper IBKR port"):
+    with pytest.raises(ValueError, match="Refusing IBKR port"):
         resolve_ibkr_connection(
             {"account_code": "U999999", "mode": "live", "port": IBKR_PAPER_TWS_PORT},
             env_mode="live",
@@ -56,12 +66,21 @@ def test_resolve_ibkr_connection_defaults_paper_and_guards_ports() -> None:
         {"account_code": "U999999", "mode": "live"}, env_mode="live", client_id=20
     )
     assert live_cfg.port == IBKR_LIVE_GATEWAY_PORT and live_cfg.client_id == 20
+    assert resolve_ibkr_connection({"account_code": "DU1", "use_rth": "false"}).use_rth is False
 
     # Validation guards.
     for bad in (
         {"account_code": ""},
+        {"account_code": None},
+        {"account_code": "DU 123\nXYZ"},
+        {"account_code": "DU1", "host": None},
+        {"account_code": "DU1", "use_rth": "maybe"},
         {"account_code": "DU1", "client_id": 0},
+        {"account_code": "DU1", "client_id": 10.5},
+        {"account_code": "DU1", "client_id": 99999},
         {"account_code": "DU1", "client_id": True},
+        {"account_code": "DU1", "port": None},
+        {"account_code": "DU1", "port": 4002.5},
         {"account_code": "DU1", "port": True},
     ):
         with pytest.raises(ValueError):
@@ -72,10 +91,15 @@ def test_account_isolation_and_client_id_allocator() -> None:
     assert resolve_live_account_id("ibkr", "du123") == "live:ibkr:DU123"
     assert resolve_live_account_id("binance_futures", "main") == "live:binance_futures:MAIN"
     assert resolve_live_account_id("ibkr", "du123") != resolve_live_account_id("ibkr", "u999")
+    with pytest.raises(ValueError):
+        resolve_live_account_id("ibkr:foo", "bar:baz")
+    with pytest.raises(ValueError, match="64 chars"):
+        resolve_live_account_id("ibkr", "A" * 60)
 
     sf = _sqlite_sf()
     with sf() as session:
         a1 = ensure_ibkr_account_row(session, account_code="du123", initial_cash=Decimal("50000"))
+        session.commit()
         a2 = ensure_ibkr_account_row(session, account_code="du123")
         assert a1.id == a2.id == "live:ibkr:DU123"
 
@@ -89,7 +113,7 @@ def test_account_isolation_and_client_id_allocator() -> None:
                 venue="ibkr",
                 venue_symbol="GCZ25",
                 status="running",
-                params_json={"ibkr_client_id": 10},
+                params_json={"ibkr_client_id": "12"},  # String ID inside band 10..19!
             )
         )
         session.add(
@@ -113,9 +137,13 @@ def test_account_isolation_and_client_id_allocator() -> None:
 
 def test_build_ibkr_node_configs_missing_extra_and_mocked(monkeypatch: pytest.MonkeyPatch) -> None:
     conn = resolve_ibkr_connection({"account_code": "DU123456"}, env_mode="paper")
+    inst_id = InstrumentId.from_str("GCZ25.COMEX")
+    # Empty startup inputs rejected before importing optional extra.
+    with pytest.raises(ValueError, match="load_ids or load_contracts"):
+        build_ibkr_node_configs(conn)
     # Default crypto-only env has no nautilus-ibapi -> actionable error.
     with pytest.raises(RuntimeError, match="--extra ibkr"):
-        build_ibkr_node_configs(conn)
+        build_ibkr_node_configs(conn, load_ids=frozenset({inst_id}))
 
     # Verify exact config kwargs forwarded when optional module is present.
     captured: dict[str, object] = {}
@@ -155,13 +183,12 @@ def test_build_ibkr_node_configs_missing_extra_and_mocked(monkeypatch: pytest.Mo
         sys.modules, "nautilus_trader.adapters.interactive_brokers.factories", fake_fac_mod
     )
 
-    inst_id = InstrumentId.from_str("GCZ25.COMEX")
     data_cfg, exec_cfg, data_fac, exec_fac = build_ibkr_node_configs(
         conn, load_ids=frozenset({inst_id})
     )
     assert data_fac is fake_fac_mod.InteractiveBrokersLiveDataClientFactory
     assert exec_fac is fake_fac_mod.InteractiveBrokersLiveExecClientFactory
-    assert captured["provider"] == {"load_all": False, "load_ids": frozenset({inst_id})}
+    assert captured["provider"] == {"load_ids": frozenset({inst_id})}
     assert data_cfg.kwargs["ibg_port"] == IBKR_PAPER_GATEWAY_PORT
     assert exec_cfg.kwargs["account_id"] == "DU123456"
     assert exec_cfg.kwargs["ibg_client_id"] == 10
