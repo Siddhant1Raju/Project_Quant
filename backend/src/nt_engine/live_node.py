@@ -111,6 +111,10 @@ def build_live_trading_node(
         else BinanceAccountType.SPOT
     )
 
+    inst_provider_cfg = BinanceInstrumentProviderConfig(
+        load_all=False,
+        load_ids=frozenset({nt_inst_id}),
+    )
     config = TradingNodeConfig(
         trader_id=TraderId(f"LIVE-{run_id[:8]}"),
         logging=LoggingConfig(log_level="ERROR"),
@@ -124,10 +128,7 @@ def build_live_trading_node(
                 api_secret=api_secret,
                 account_type=acct_type,
                 environment=env,
-                instrument_provider=BinanceInstrumentProviderConfig(
-                    load_all=False,
-                    load_ids=frozenset({nt_inst_id}),
-                ),
+                instrument_provider=inst_provider_cfg,
             )
         },
         exec_clients={
@@ -136,6 +137,7 @@ def build_live_trading_node(
                 api_secret=api_secret,
                 account_type=acct_type,
                 environment=env,
+                instrument_provider=inst_provider_cfg,
             )
         },
     )

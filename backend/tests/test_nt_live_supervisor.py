@@ -306,3 +306,69 @@ def test_attach_live_guards_handles_float_avg_px_enum_name_and_rpnl(tmp_path: Pa
         assert fill.source == "tp_hit"
         assert fill.realized_pnl == Decimal("-125.00000000")
     assert len(relay.events) == 3
+
+
+def test_build_live_trading_node_loads_instrument_on_exec_and_data_clients(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from nautilus_trader.model.identifiers import InstrumentId
+
+    from brokers.credentials import encrypt_credentials
+    from nt_engine import live_node
+    from quant_engine.db.models import BrokerCredentialRow
+
+    sf = _sqlite_sf()
+    with sf() as session:
+        session.add(
+            Instrument(
+                id="binance_futures:BTCUSDT",
+                display_symbol="BTCUSDT-PERP",
+                venue="binance_futures",
+                venue_symbol="BTCUSDT",
+                asset_class="crypto",
+                base_asset="BTC",
+                quote_asset="USDT",
+                tick_size=Decimal("0.10"),
+                step_size=Decimal("0.0001"),
+                min_notional=Decimal("50"),
+                taker_fee_bps=Decimal("4"),
+            )
+        )
+        enc_payload, key_id = encrypt_credentials("k", "s")
+        session.add(
+            BrokerCredentialRow(
+                id="cred-1",
+                venue="binance_futures",
+                label="test",
+                encrypted_payload=enc_payload,
+                key_id=key_id,
+            )
+        )
+        session.commit()
+
+    captured: dict[str, object] = {}
+
+    class _FakeTrader:
+        def add_strategy(self, _s: object) -> None:
+            pass
+
+    class _FakeNode:
+        def __init__(self, *, config: object) -> None:
+            captured["config"] = config
+            self.trader = _FakeTrader()
+
+        def add_data_client_factory(self, _name: str, _factory: object) -> None:
+            pass
+
+        def add_exec_client_factory(self, _name: str, _factory: object) -> None:
+            pass
+
+        def build(self) -> None:
+            pass
+
+    monkeypatch.setattr(live_node, "TradingNode", _FakeNode)
+    live_node.build_live_trading_node(sf, run_id="run-1", stop_file=tmp_path / "stop")
+    cfg = captured["config"]
+    expected = frozenset({InstrumentId.from_str("BTCUSDT-PERP.BINANCE")})
+    assert cfg.data_clients["BINANCE"].instrument_provider.load_ids == expected  # type: ignore[attr-defined]
+    assert cfg.exec_clients["BINANCE"].instrument_provider.load_ids == expected  # type: ignore[attr-defined]
