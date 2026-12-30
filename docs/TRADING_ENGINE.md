@@ -28,7 +28,7 @@ backend/src/api/
 ├── routes_research.py             # /api/research/{monte-carlo,efficient-frontier} endpoints
 ├── routes_scripts.py              # /api/scripts AST validate & CRUD endpoints
 ├── routes_futures.py              # /api/futures/{ingest,status} USDⓈ-M prerequisites endpoints
-├── routes_live.py                 # /api/live/{credentials,risk-guard,orders,kill-all} endpoints
+├── routes_live.py                 # /api/live/{credentials,risk-config,orders,reconcile,kill-all} endpoints
 ├── routes_live_schemas.py         # Pydantic request/response contracts for live routes
 ├── routes_multi_asset.py          # /api/multi-asset/{sessions,alpaca/*,corporate-actions/*} endpoints
 ├── routes_mt5.py                  # /api/multi-asset/mt5/{connect,sync-symbol,orders,kill-all} endpoints

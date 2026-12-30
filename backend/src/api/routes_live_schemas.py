@@ -46,7 +46,7 @@ class ReconcileRequest(BaseModel):
 
 
 class KillAllRequest(BaseModel):
-    account_id: str = DEFAULT_PAPER_ACCOUNT_ID
+    account_id: str = Field(..., min_length=1, max_length=64)
     credential_id: str | None = Field(default=None, max_length=64)
     symbols: list[str] = Field(default_factory=list)
     testnet: bool = True

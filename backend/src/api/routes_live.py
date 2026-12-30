@@ -23,6 +23,7 @@ from brokers.binance_live import (
     ClockDriftError,
     cancel_all_live_orders,
     check_clock_sync,
+    fetch_server_price,
     place_live_order,
     reconcile_unknown_orders,
 )
@@ -198,6 +199,10 @@ def submit_live_order(body: PlaceLiveOrderRequest, request: Request) -> dict[str
             if cred is None:
                 raise HTTPException(status_code=404, detail="Unknown credential_id")
             api_key, api_secret = decrypt_credentials(cred.encrypted_payload)
+            base_url = _venue_base_url(cred.venue, body.testnet)
+            server_px = fetch_server_price(
+                http, base_url, is_futures="futures" in cred.venue, symbol=venue_sym
+            )
             return place_live_order(
                 session,
                 http,
@@ -207,10 +212,10 @@ def submit_live_order(body: PlaceLiveOrderRequest, request: Request) -> dict[str
                 display_symbol=body.symbol.strip().upper(),
                 side=body.side,
                 qty=body.qty,
-                reference_price=body.reference_price,
+                reference_price=server_px,
                 api_key=api_key,
                 api_secret=api_secret,
-                base_url=_venue_base_url(cred.venue, body.testnet),
+                base_url=base_url,
                 client_order_id=body.client_order_id,
                 order_type=body.order_type,
                 script_id=body.script_id,
@@ -265,9 +270,10 @@ def emergency_kill_all(body: KillAllRequest, request: Request) -> dict[str, Any]
             api_secret: str | None = None
             if body.credential_id:
                 cred = session.get(BrokerCredentialRow, body.credential_id)
-                if cred is not None:
-                    venue = cred.venue
-                    api_key, api_secret = decrypt_credentials(cred.encrypted_payload)
+                if cred is None:
+                    raise HTTPException(status_code=404, detail="Unknown credential_id")
+                venue = cred.venue
+                api_key, api_secret = decrypt_credentials(cred.encrypted_payload)
             syms = [_norm_futures_symbol(s) for s in body.symbols]
             if hasattr(request.app.state, "live_supervisor"):
                 request.app.state.live_supervisor.request_stop_for_account(body.account_id)

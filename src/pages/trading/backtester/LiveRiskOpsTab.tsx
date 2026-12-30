@@ -100,6 +100,7 @@ export function LiveRiskOpsTab({ selectedSymbol }: LiveRiskOpsTabProps) {
   const futuresCred = creds.find((c) => c.venue === "binance_futures");
   const targetVenue = activeRun?.venue ?? "binance_futures";
   const activeCred = creds.find((c) => c.venue === targetVenue);
+  const isTestnet = String(activeRun?.params?.environment ?? "DEMO").toUpperCase() !== "LIVE";
   const hasFuturesCred = Boolean(futuresCred);
   const normSym = selectedSymbol.toUpperCase();
   const isCryptoUsd =
@@ -146,7 +147,7 @@ export function LiveRiskOpsTab({ selectedSymbol }: LiveRiskOpsTabProps) {
         account_id: liveAccountId,
         credential_id: activeCred?.id,
         symbols: syms,
-        testnet: true,
+        testnet: isTestnet,
       });
       toast.warning(
         "Kill-All Engaged",
@@ -246,7 +247,7 @@ export function LiveRiskOpsTab({ selectedSymbol }: LiveRiskOpsTabProps) {
             variant="outline"
             onClick={() =>
               void liveApi
-                .reconcileOrders(activeCred.id, true, liveAccountId)
+                .reconcileOrders(activeCred.id, isTestnet, liveAccountId)
                 .then(() => loadAll())
                 .catch((e: unknown) =>
                   toast.error("Reconcile Failed", e instanceof Error ? e.message : "Error"),

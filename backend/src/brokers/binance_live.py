@@ -19,6 +19,7 @@ from brokers.binance_signing import (
     to_reconciliation_dict,
 )
 from brokers.risk_guard import (
+    RiskViolationError,
     compute_live_position_notional,
     get_or_create_risk_config,
     validate_pre_trade_risk,
@@ -214,6 +215,23 @@ def reconcile_unknown_orders(
     return out
 
 
+def fetch_server_price(
+    http: httpx.Client,
+    target_url: str,
+    *,
+    is_futures: bool,
+    symbol: str,
+) -> Decimal:
+    """Fetch authoritative server-side ticker price from Binance (never trust client price)."""
+    path = "/fapi/v1/ticker/price" if is_futures else "/api/v3/ticker/price"
+    resp = http.get(f"{target_url.rstrip('/')}{path}", params={"symbol": symbol.upper()})
+    resp.raise_for_status()
+    price = Decimal(str(resp.json().get("price", "0")))
+    if not price.is_finite() or price <= Decimal("0"):
+        raise RiskViolationError(f"Invalid exchange ticker price for {symbol}: {price}")
+    return price
+
+
 def cancel_all_live_orders(
     session: Session,
     http: httpx.Client | None,
@@ -225,30 +243,9 @@ def cancel_all_live_orders(
     api_secret: str | None = None,
     base_url: str | None = None,
 ) -> dict[str, Any]:
-    """Server-side emergency Cancel-All + engage Risk Guard kill-switch."""
+    """Commit kill-switch FIRST, then cancel open exchange orders and local pending records."""
     cfg = get_or_create_risk_config(session, account_id)
     cfg.kill_switch_active = True
-
-    canceled_exchange = 0
-    if http is not None and api_key and api_secret and symbols:
-        is_futures = "futures" in venue
-        target_url = base_url or (BINANCE_FUTURES_TESTNET if is_futures else BINANCE_SPOT_TESTNET)
-        path = "/fapi/v1/allOpenOrders" if is_futures else "/api/v3/openOrders"
-        clock = check_clock_sync(http, target_url, is_futures=is_futures, max_drift_ms=5000)
-        headers = {"X-MBX-APIKEY": api_key}
-        for sym in symbols:
-            signed = sign_binance_query(
-                {
-                    "symbol": sym.upper(),
-                    "timestamp": int(clock["server_time_ms"]),
-                    "recvWindow": 5000,
-                },
-                api_secret,
-            )
-            resp = http.delete(f"{target_url.rstrip('/')}{path}?{signed}", headers=headers)
-            if resp.status_code in (200, 400):
-                canceled_exchange += 1
-
     pending = (
         session.execute(
             select(LiveOrderReconciliationRow).where(
@@ -261,9 +258,41 @@ def cancel_all_live_orders(
     )
     for row in pending:
         row.state = "canceled"
+    # Persist kill-switch BEFORE network I/O so exchange errors can never roll it back.
     session.commit()
-    return {
+
+    canceled_exchange = 0
+    exchange_error: str | None = None
+    if http is not None and api_key and api_secret and symbols:
+        try:
+            is_futures = "futures" in venue
+            target_url = base_url or (
+                BINANCE_FUTURES_TESTNET if is_futures else BINANCE_SPOT_TESTNET
+            )
+            path = "/fapi/v1/allOpenOrders" if is_futures else "/api/v3/openOrders"
+            clock = check_clock_sync(http, target_url, is_futures=is_futures, max_drift_ms=5000)
+            headers = {"X-MBX-APIKEY": api_key}
+            for sym in symbols:
+                signed = sign_binance_query(
+                    {
+                        "symbol": sym.upper(),
+                        "timestamp": int(clock["server_time_ms"]),
+                        "recvWindow": 5000,
+                    },
+                    api_secret,
+                )
+                resp = http.delete(f"{target_url.rstrip('/')}{path}?{signed}", headers=headers)
+                if resp.status_code in (200, 400):
+                    canceled_exchange += 1
+                else:
+                    exchange_error = f"{sym}: HTTP {resp.status_code}"
+        except Exception as exc:
+            exchange_error = str(exc)[:300]
+    out: dict[str, Any] = {
         "kill_switch_active": True,
         "exchange_cancel_requests": canceled_exchange,
         "local_records_canceled": len(pending),
     }
+    if exchange_error is not None:
+        out["exchange_cancel_error"] = exchange_error
+    return out

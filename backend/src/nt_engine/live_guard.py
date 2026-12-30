@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from brokers.risk_guard import RiskViolationError, validate_pre_trade_risk
+from nt_engine.live_guard_helpers import cancel_non_reduce_only_orders, check_reduce_only_bounds
 from nt_engine.live_guard_helpers import effective_order_price as _effective_order_price
 from nt_engine.live_guard_helpers import parse_side as _parse_side
 from nt_engine.live_guard_helpers import to_dec as _to_dec
@@ -44,6 +45,7 @@ def validate_live_order(
     reference_price: Decimal,
     signed_position_qty: Decimal,
     multiplier: Decimal = Decimal("1"),
+    is_reduce_only: bool = False,
 ) -> None:
     """Validate one live order using signed net position exposure (bidirectional=True)."""
     if reference_price <= 0:
@@ -62,6 +64,7 @@ def validate_live_order(
             bidirectional=True,
             script_id=script_id,
             multiplier=multiplier,
+            is_reduce_only=is_reduce_only,
         )
 
 
@@ -81,21 +84,15 @@ def validate_live_order_list(
     order_seq = list(orders)
     if not order_seq:
         raise RiskViolationError("Empty order list blocked by live RiskGuard")
-    projected_qty = signed_position_qty
-    checked = 0
+    projected_qty, checked = signed_position_qty, 0
     for order in order_seq:
         side = _parse_side(getattr(order, "side", ""))
         qty = _to_dec(getattr(order, "quantity", Decimal("0")))
         if qty <= 0:
             raise RiskViolationError(f"Invalid order qty ({qty}) blocked by live RiskGuard")
         if bool(getattr(order, "is_reduce_only", False)):
-            ok_dir = (projected_qty > 0 and side == "SELL") or (projected_qty < 0 and side == "BUY")
-            if projected_qty == 0 or not ok_dir or qty > abs(projected_qty):
-                raise RiskViolationError(
-                    f"Reduce-only leg ({side} {qty}) exceeds projected position {projected_qty}"
-                )
+            check_reduce_only_bounds(side, qty, projected_qty)
             continue
-        eff_price = _effective_order_price(order, reference_price)
         validate_live_order(
             session_factory,
             account_id=account_id,
@@ -104,7 +101,7 @@ def validate_live_order_list(
             display_symbol=display_symbol,
             side=side,
             qty=qty,
-            reference_price=eff_price,
+            reference_price=_effective_order_price(order, reference_price),
             signed_position_qty=projected_qty,
             multiplier=multiplier,
         )
@@ -139,6 +136,10 @@ def attach_live_guards(
         side = _parse_side(getattr(order, "side", ""))
         qty = _to_dec(getattr(order, "quantity", Decimal("0")))
         eff_price = _effective_order_price(order, last_close)
+        signed_pos = strategy._signed_position_qty()
+        is_ro = bool(getattr(order, "is_reduce_only", False))
+        if is_ro:
+            check_reduce_only_bounds(side, qty, signed_pos, label="order")
         validate_live_order(
             session_factory,
             account_id=account_id,
@@ -148,8 +149,9 @@ def attach_live_guards(
             side=side,
             qty=qty,
             reference_price=eff_price,
-            signed_position_qty=strategy._signed_position_qty(),
+            signed_position_qty=signed_pos,
             multiplier=multiplier,
+            is_reduce_only=is_ro,
         )
         return orig_submit_order(order, *args, **kwargs)
 
@@ -210,7 +212,7 @@ def attach_live_guards(
         nonlocal last_close
         last_close = bar.close.as_decimal()
         if stop_file.exists() or is_kill_switch_active(session_factory, account_id):
-            strategy.cancel_all_orders(strategy._instrument_id)
+            cancel_non_reduce_only_orders(strategy)
             return
         orig_on_bar(bar)
 

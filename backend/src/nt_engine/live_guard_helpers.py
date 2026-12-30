@@ -23,6 +23,28 @@ def to_dec(raw: Any) -> Decimal:
     return raw.as_decimal() if hasattr(raw, "as_decimal") else Decimal(str(raw))
 
 
+def check_reduce_only_bounds(
+    side: str, qty: Decimal, signed_pos: Decimal, *, label: str = "leg"
+) -> None:
+    """Ensure a reduce-only order shrinks an existing position without flipping direction."""
+    ok_dir = (signed_pos > 0 and side == "SELL") or (signed_pos < 0 and side == "BUY")
+    if signed_pos == 0 or not ok_dir or qty > abs(signed_pos):
+        raise RiskViolationError(
+            f"Reduce-only {label} ({side} {qty}) exceeds position {signed_pos}"
+        )
+
+
+def cancel_non_reduce_only_orders(strategy: Any) -> None:
+    """Cancel open entry orders while keeping protective reduce-only SL/TP legs alive."""
+    cache = getattr(strategy, "cache", None)
+    if cache is not None and hasattr(cache, "orders_open"):
+        for ord_obj in list(cache.orders_open(instrument_id=strategy._instrument_id)):
+            if not bool(getattr(ord_obj, "is_reduce_only", False)):
+                strategy.cancel_order(ord_obj)
+    else:
+        strategy.cancel_all_orders(strategy._instrument_id)
+
+
 def effective_order_price(order: Any, fallback_price: Decimal) -> Decimal:
     """Return max positive price across fallback, order.price, and order.trigger_price."""
     candidates: list[Decimal] = [fallback_price] if fallback_price > 0 else []

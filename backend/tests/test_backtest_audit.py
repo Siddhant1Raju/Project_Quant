@@ -181,7 +181,6 @@ def test_missing_local_months_matches_load_candles_1m_global_rule() -> None:
             venue_symbol="AAPL",
             interval=tf,
             month=mon,
-            path=f"{mon}.parquet",
             sha256="a" * 64,
             bar_count=10,
             first_bar_ts=0,

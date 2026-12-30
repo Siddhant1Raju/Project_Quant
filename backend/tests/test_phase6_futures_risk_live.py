@@ -159,6 +159,8 @@ def test_phase6_risk_guard_credentials_clock_reconcile_and_kill_all(
                 "cummulativeQuoteQty": "5000.0",
             }
             return httpx.Response(200, json=rec)
+        if req.url.path.endswith("/ticker/price") and req.method == "GET":
+            return httpx.Response(200, json={"symbol": "BTCUSDT", "price": "50000.00"})
         if req.url.path.endswith("/order") and req.method == "GET":
             cid = req.url.params.get("origClientOrderId", "")
             if cid == "cid-missing-on-ex":
@@ -384,7 +386,12 @@ def test_phase6_risk_guard_credentials_clock_reconcile_and_kill_all(
         # Kill-All Stop cancels exchange openOrders and locks Risk Guard
         kill = client.post(
             "/api/live/kill-all",
-            json={"credential_id": cred["id"], "symbols": ["BTCUSD"], "testnet": True},
+            json={
+                "account_id": DEFAULT_ACC,
+                "credential_id": cred["id"],
+                "symbols": ["BTCUSD"],
+                "testnet": True,
+            },
         ).json()
         assert kill["kill_switch_active"] is True
         assert state["cancel_calls"] == 1

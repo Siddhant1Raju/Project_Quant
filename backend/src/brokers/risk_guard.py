@@ -170,6 +170,7 @@ def validate_pre_trade_risk(
     bidirectional: bool = False,
     script_id: str | None = None,
     multiplier: Decimal = Decimal("1"),
+    is_reduce_only: bool = False,
 ) -> RiskGuardConfigRow:
     """Validate pre-trade limits and trip kill-switch automatically on daily drawdown breach.
 
@@ -212,7 +213,7 @@ def validate_pre_trade_risk(
             )
 
     order_notional = qty * price * multiplier
-    if order_notional > cfg.max_order_notional:
+    if not is_reduce_only and order_notional > cfg.max_order_notional:
         raise RiskViolationError(
             f"Order notional {order_notional:.2f} exceeds limit {cfg.max_order_notional}"
         )

@@ -147,10 +147,17 @@ def start_live_strategy(body: StartLiveStrategyRequest, request: Request) -> dic
             session.add(acct)
             session.flush()
         elif body.initial_cash is not None and acct.initial_cash <= Decimal("0"):
-            acct.initial_cash = body.initial_cash
-            if acct.cash <= Decimal("0"):
-                acct.cash = body.initial_cash
-            session.flush()
+            has_fills = (
+                session.execute(
+                    select(FillRow.id).where(FillRow.account_id == account_id).limit(1)
+                ).scalar_one_or_none()
+                is not None
+            )
+            if not has_fills:
+                acct.initial_cash = body.initial_cash
+                if acct.cash <= Decimal("0"):
+                    acct.cash = body.initial_cash
+                session.flush()
 
         strat_cls, _cfg_cls = BUILTIN_STRATEGY_REGISTRY[script.id]
         run_id = str(uuid.uuid4())

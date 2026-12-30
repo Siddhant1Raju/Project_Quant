@@ -42,6 +42,8 @@ def df_to_nautilus_bars(
     bar_type = make_bar_type(instrument_id, step, aggregation)
     interval_ns = timeframe_ns(step, aggregation)
     sorted_df = df.sort("ts")
+    if sorted_df.get_column("ts").n_unique() != sorted_df.height:
+        raise ValueError(f"Duplicate candle timestamps detected for {instrument_id}")
     ts_ns = sorted_df.get_column("ts").dt.epoch("ns").to_list()
 
     bars: list[Bar] = []
